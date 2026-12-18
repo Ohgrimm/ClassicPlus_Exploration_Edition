@@ -1,0 +1,11 @@
+{
+  "id": "classic_plus_cp03",
+  "name": "Classic Plus - Exploration Edition",
+  "version": "1.0.2",
+  "api": 3,
+  "entry": "main.lua",
+  "games": [
+    "red"
+  ],
+  "priority": 30
+}
