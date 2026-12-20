@@ -1,4 +1,4 @@
-> **Development branch — 1.1.0-alpha.10-preview-fix.2-r5.** This is a recovered experimental snapshot, not a stable release. The main branch retains v1.0.2. See [alpha history and validation record](docs/ALPHA_RECOVERY.md) and [R5 notes](docs/R5_NOTES.txt). The R5 manifest declares Red, Blue and Yellow, but native compatibility has not been confirmed for this exact snapshot.
+> **Development branch — 1.1.0-alpha.10-preview-fix.2-r6.** Experimental UI-consistency checkpoint. The main branch retains v1.0.2 and `development/alpha10-r5` retains the recovered R5. See [R6 notes](docs/R6_NOTES.txt) and [alpha history](docs/ALPHA_RECOVERY.md). Red, Blue and Yellow are declared targets; native R6 validation remains pending.
 
 # Classic Plus — Exploration Edition
 

@@ -2,6 +2,28 @@ local hudBounds={}
 local startRadarSlot=nil
 local radarMarginDefault=3
 local dexOpen, radarOpen
+-- R6: shared menu chrome, matching the existing map label/frame palette.
+local menuTheme={
+  band={.12,.22,.15}, text={.96,.97,.88}, border={.10,.16,.12},
+  body={.96,.97,.88}, ink={.12,.18,.13}, selected={.75,.85,.65}, secondary={.83,.88,.78}
+}
+local function menuColor(g,c,a) g.setColor(c[1],c[2],c[3],a or 1) end
+local function menuText(g,txt,x,y,w,h,c,maxScale)
+  local f=g.getFont()
+  local sc=math.min(maxScale or 1,w/math.max(1,f:getWidth(txt)),h/math.max(1,f:getHeight()))
+  menuColor(g,c or menuTheme.text)
+  g.print(txt,x,y+(h-f:getHeight()*sc)/2,0,sc,sc)
+end
+local function menuBand(g,x,y,w,h,txt)
+  menuColor(g,menuTheme.band); g.rectangle("fill",x,y,w,h)
+  menuText(g,txt,x+7,y+2,w-14,h-4)
+end
+local function menuChrome(g,w,h,title,footer)
+  menuColor(g,menuTheme.border); g.rectangle("fill",0,0,w,h)
+  menuColor(g,menuTheme.body); g.rectangle("fill",3,3,w-6,h-6)
+  menuBand(g,3,3,w-6,23,title)
+  menuBand(g,3,h-26,w-6,23,footer)
+end
 local dexUnlocked=setmetatable({}, {__mode="k"})
 local function hasTownMap(game)
   local flags=game and game.save and game.save.flags
@@ -723,7 +745,7 @@ local function navigation(mod)
       local longest=1; for _,line in ipairs(lines) do longest=math.max(longest,f:getWidth(line)) end
       sc=math.min(sc,(ww-4)/longest,(hh-2)/(#lines*f:getHeight()))
       if sc<=0 then return end
-      color({.96,.97,.88},alpha)
+      color(menuTheme.text,alpha)
       for i,line in ipairs(lines) do g.print(line,cx-f:getWidth(line)*sc/2,cy+(i-1-#lines/2)*f:getHeight()*sc,0,sc,sc) end
     end
     if ring or square or arc then
@@ -740,7 +762,7 @@ local function navigation(mod)
       if ring then
         local rr=math.max(thick/2+1,unit/2+d)
         local function band(mid,sweep)
-          color({.12,.22,.15},alpha)
+          color(menuTheme.band,alpha)
           for i=0,95 do
             local t=mid-sweep+2*sweep*i/96; local q=mid-sweep+2*sweep*(i+1)/96
             local outer,inner=rr+thick/2,rr-thick/2
@@ -753,7 +775,7 @@ local function navigation(mod)
           local sc,width,aa=props(lower); txt=tostring(txt or ""):upper(); if txt=="" or aa<=0 then return end
           sc=math.min(sc,rr*2*1.35*(full and 1 or length)*width/math.max(1,f:getWidth(txt)+4),(thick-2)/f:getHeight())
           if sc<=0 then return end
-          color({.96,.97,.88},aa); local advance=-f:getWidth(txt)*sc/2
+          color(menuTheme.text,aa); local advance=-f:getWidth(txt)*sc/2
           for i=1,#txt do local ch=txt:sub(i,i); local cw=f:getWidth(ch)*sc; local t=(advance+cw/2)/rr; g.print(ch,cx+math.sin(t)*rr,cy+(lower and 1 or -1)*math.cos(t)*rr,lower and -t or t,sc,sc,f:getWidth(ch)/2,f:getHeight()/2); advance=advance+cw end
         end
         if topOn then curved(top,false) end; if bottomOn then curved(bottom,true) end
@@ -772,7 +794,7 @@ local function navigation(mod)
           return pts
         end
         local outer,inner=contour(thick/2),contour(-thick/2)
-        color({.12,.22,.15},alpha)
+        color(menuTheme.band,alpha)
         -- Walk the rounded perimeter by distance. Partial arcs are centered on
         -- the top and bottom edges, with the same geometry as Full Square.
         local function segment(i,j,t0,t1)
@@ -824,7 +846,7 @@ local function navigation(mod)
       if not circular and value(p.."_match_label_corners") then
         radius=value(p.."_corners") and math.min(ww,hh)*opt(p.."_corner_radius")/100 or 0
       end
-      color({.12,.22,.15},aa); g.rectangle("fill",xx,yy,ww,hh,radius)
+      color(menuTheme.band,aa); g.rectangle("fill",xx,yy,ww,hh,radius)
       caption(txt,xx+ww/2,yy+hh/2,ww,hh,lower)
     end
     if topOn then simple(top,false) end; if bottomOn then simple(bottom,true) end
@@ -1781,15 +1803,23 @@ local function navigation(mod)
     local parent=p=="local" and "localadvanced" or "startlocaladvanced"
     pages[parent][#pages[parent]+1]={"NAVIGATION ASSISTANCE",p.."navigation"}
   end
-  -- Recovery actions remain the final two entries of every settings page.
+  -- R6: root always has recovery actions. Short submenus expose all their
+  -- actual controls and can be hidden as one entry from a customizable parent.
+  -- Count the full catalog, not the current visibility, to avoid losing recovery
+  -- when a larger menu's rows are hidden by a toggle or by customization.
+  local compactPages={}
   for page,rows in pairs(pages) do
     if page~="legendpage" then
       for i=#rows,1,-1 do
         local key=rows[i][2]
         if key=="back" or key=="exit" or key=="customize_menu" or key=="reset" or key=="reset_page" then table.remove(rows,i) end
       end
-      rows[#rows+1]={"CUSTOMIZE MENU","customize_menu"}
-      rows[#rows+1]={"RESTORE DEFAULTS",page=="main" and "reset" or "reset_page"}
+      if page~="main" and #rows<=3 then
+        compactPages[page]=true
+      else
+        rows[#rows+1]={"CUSTOMIZE MENU","customize_menu"}
+        rows[#rows+1]={"RESTORE DEFAULTS",page=="main" and "reset" or "reset_page"}
+      end
     end
   end
 
@@ -1805,10 +1835,10 @@ local function navigation(mod)
   local function visibleRows(page)
     local rows={}
     local basePage=advancedParents[page] or page
-    local source=page=="quickpage" and quickRows() or (page=="customize_menu" and customizeRows() or pages[page=="fullmain" and "main" or page])
+    local source=page=="quickpage" and quickRows() or (page=="customize_menu" and customizeRows() or pages[page=="fullmain" and "main" or page]) or {}
     if page~="customize_menu" and page~="quickpage" and page~="legendpage" then
       local q=quickConfig()
-      local order=custom.menuOrder and custom.menuOrder[page]
+      local order=not compactPages[page] and custom.menuOrder and custom.menuOrder[page]
       if order and #order>0 then
         local sorted,used={},{}
         for _,id in ipairs(order) do for _,r in ipairs(source) do if r[2]==id and not used[id] then sorted[#sorted+1]=r; used[id]=true end end end
@@ -1827,7 +1857,7 @@ local function navigation(mod)
       local dragon=value(page:match("^start") and "start_circle_map" or "circle_map")
       local show=true
       -- Customize controls the main menu itself; never hide the recovery entry.
-      if page~="customize_menu" and page~="quickpage" and k~="customize_menu" and k~="reset" and k~="reset_page" and custom.menuHidden and custom.menuHidden[page=="fullmain" and "main" or page] and custom.menuHidden[page=="fullmain" and "main" or page][k] then show=false end
+      if not compactPages[page] and page~="customize_menu" and page~="quickpage" and k~="customize_menu" and k~="reset" and k~="reset_page" and custom.menuHidden and custom.menuHidden[page=="fullmain" and "main" or page] and custom.menuHidden[page=="fullmain" and "main" or page][k] then show=false end
       if (k=="local_corner_radius" and not value("local_corners")) or
          (k=="world_corner_radius" and not value("world_corners")) or
          (k=="start_local_corner_radius" and not value("start_local_corners")) or
@@ -2013,13 +2043,14 @@ local function navigation(mod)
           local prev=table.remove(self.history)
           self.page=prev.page
           local priorRows=visibleRows(prev.page)
-          self.index=math.min(prev.index,#priorRows)
+          self.index=math.max(1,math.min(prev.index,#priorRows))
           for i,row in ipairs(priorRows) do if row[2]==prev.key then self.index=i; break end end
         else
           persist(); settings=nil; game.stack:pop()
         end
       end
       if input:wasPressed("b") then back(); return end
+      if #rows==0 then return end
       if input:wasPressed("up") then self.index=(self.index-2)%#rows+1 end
       if input:wasPressed("down") then self.index=self.index%#rows+1 end
       local r=rows[self.index]; local k=r[2]
@@ -2127,14 +2158,10 @@ local function navigation(mod)
     local W,H=vp.width or vp.gameWidth,vp.height or vp.gameHeight
     local rows=visibleRows(settings.page)
     local f=g.getFont(); local scale=math.min(W/380,H/(#rows*20+70))
-    local w,h=290*scale,(#rows*20+58)*scale
+    local hUnits=#rows*20+58
+    local w,h=290*scale,hUnits*scale
     local x,y=(W-w)/2,(H-h)/2
-    g.setColor(.10,.16,.12,.98); g.rectangle("fill",x-3,y-3,w+6,h+6)
-    g.setColor(.96,.97,.88,1); g.rectangle("fill",x,y,w,h)
     g.push(); g.translate(x,y); g.scale(scale,scale)
-    g.setColor(.12,.22,.15,1); g.rectangle("fill",0,0,290,25)
-    g.setColor(.12,.22,.15,1); g.rectangle("fill",0,28+#rows*20,290,27)
-    g.setColor(.95,.97,.88,1)
     local title=settings.page=="legendpage" and "MAP SYMBOLS GUIDE" or (settings.page=="main" and "MAP SETTINGS" or (settings.page=="localmap" and "LOCAL MAP SETTINGS" or (settings.page=="worldmap" and "WORLD MAP SETTINGS" or (settings.page=="markerpage" and "MAP MARKERS" or (settings.page=="obstaclepage" and "OBSTACLE MARKERS" or "BUILDING MARKERS")))))
     if settings.page=="quickpage" then title="QUICK SETTINGS" end
     if settings.page=="customize_menu" then title="CUSTOMIZE: A TOGGLE, LEFT/RIGHT MOVE" end
@@ -2147,14 +2174,14 @@ local function navigation(mod)
       title=prefix.." > "..kind.." > "..(settings.page:match("framepage$") and "FRAME" or settings.page:match("toplabel$") and "TOP LABEL" or "BOTTOM LABEL")
     end
     if settings.page=="customize_menu" then title="CUSTOMIZE > "..tostring(settings.customTarget or "MAIN"):upper() end
-    if settings.page=="main" or settings.page=="fullmain" then title="MAP SETTINGS - FIX 2 R5" end
+    if settings.page=="main" or settings.page=="fullmain" then title="MAP SETTINGS - FIX 2 R6" end
     if advancedParents[settings.page] then
       local env=settings.page:match("^start") and "START" or "OVERWORLD"
       local kind=settings.page:find("radar",1,true) and "RADAR" or (settings.page:find("world",1,true) and "WORLD" or (settings.page:find("local",1,true) and "LOCAL" or "MENU"))
       title=env.." > "..kind.." > ADVANCED"
     elseif settings.page:match("namepage$") then title=(settings.page:match("^start") and "START" or "OVERWORLD").." > WORLD > NAMES" end
     if settings.page=="worldstyles" then title="OVERWORLD > WORLD > MARKERS" elseif settings.page=="startworldstyles" then title="START > WORLD > MARKERS" end
-    g.print(title,10,8)
+    menuChrome(g,290,hUnits,title,"D-PAD: ADJUST  A: OPEN  B: BACK  SELECT: HELP")
     for i,r in ipairs(rows) do
       local yy=28+(i-1)*20; local k=r[2]; local v=""
       if k=="start_preview_mode" then v=({"OFF","LOCAL","WORLD"})[(custom.start_preview_mode or 0)+1]
@@ -2180,14 +2207,12 @@ local function navigation(mod)
       elseif k=="zoom_tiles" or k=="zoom_indoor" then v=tostring(opt(k))
       elseif r[3] then v=tostring(opt(k)).."%"
       elseif toggles[k]~=nil then v=value(k) and "ON" or "OFF" end
-      if i==settings.index then g.setColor(.75,.85,.65,1); g.rectangle("fill",4,yy-2,282,19) end
-      g.setColor(.12,.18,.13,1); g.print((i==settings.index and "> " or "  ")..r[1],8,yy)
-      g.print(v,280-f:getWidth(v),yy)
+      if i==settings.index then menuColor(g,menuTheme.selected); g.rectangle("fill",4,yy-2,282,19) end
+      local vs=math.min(1,110/math.max(1,f:getWidth(v)),16/math.max(1,f:getHeight()))
+      local vw=f:getWidth(v)*vs
+      menuText(g,(i==settings.index and "> " or "  ")..r[1],8,yy,math.max(1,264-vw),16,menuTheme.ink)
+      menuText(g,v,280-vw,yy,math.max(1,vw),16,menuTheme.ink,vs)
     end
-    g.setColor(.95,.97,.88,1)
-    local footer="D-PAD: ADJUST  A: OPEN  B: BACK  SELECT: HELP"
-    local fs=math.min(1,274/math.max(1,f:getWidth(footer)))
-    g.print(footer,8,28+#rows*20+5,0,fs,fs)
     g.pop()
     if settings.help then
       local text=settings.help.text; local lines={}; local line=""
@@ -2200,13 +2225,8 @@ local function navigation(mod)
       local ss=math.min(W*.87/300,H*.80/hh)
       g.setColor(0,0,0,.5); g.rectangle("fill",0,0,W,H)
       g.push(); g.translate((W-300*ss)/2,(H-hh*ss)/2); g.scale(ss,ss)
-      g.setColor(.10,.16,.12,1); g.rectangle("fill",0,0,300,hh,4)
-      g.setColor(.96,.97,.88,1); g.rectangle("fill",3,3,294,hh-6,3)
-      g.setColor(.12,.22,.15,1); g.rectangle("fill",3,3,294,27,3)
-      g.setColor(.95,.97,.88,1); local ts=math.min(1,276/math.max(1,f:getWidth(settings.help.title))); g.print(settings.help.title,10,9,0,ts,ts)
-      g.setColor(.12,.22,.15,1); for i,l in ipairs(lines) do g.print(l,12,36+(i-1)*lh) end
-      g.setColor(.12,.22,.15,1); g.rectangle("fill",3,hh-25,294,22)
-      g.setColor(.95,.97,.88,1); g.print("A / B / SELECT: CLOSE",10,hh-21)
+      menuChrome(g,300,hh,settings.help.title,"A / B / SELECT: CLOSE")
+      menuColor(g,menuTheme.ink); for i,l in ipairs(lines) do g.print(l,12,36+(i-1)*lh) end
       g.pop()
     end
   end
@@ -2558,23 +2578,18 @@ local function radar(mod,pref,openSettings,setPref)
       local W,H=vp.width or vp.gameWidth,vp.height or vp.gameHeight
       local s=math.min(W/350,H/240)
       g.translate((W-320*s)/2,(H-218*s)/2); g.scale(s,s)
-      g.setColor(.12,.22,.15,1); g.rectangle('fill',0,0,320,218)
-      g.setColor(.95,.97,.88,1); g.rectangle('fill',3,3,314,212)
-      g.setColor(.12,.22,.15,1); g.rectangle('fill',3,3,314,23)
-       g.setColor(.95,.97,.88,1); g.print('POKE RADAR',10,9)
-       g.setColor(.83,.88,.78,1); g.rectangle('fill',5,27,310,19)
-       g.setColor(.16,.25,.18,1); g.print(panel.name:gsub('_',' '),10,29)
-       g.setColor(.12,.22,.15,1); g.rectangle('fill',3,192,314,23)
-       g.setColor(.95,.97,.88,1)
+      menuChrome(g,320,218,"POKE RADAR",panel.view and "UP/DOWN: SCROLL   B: BACK" or "UP/DOWN: SELECT   A: OPEN   B: BACK")
+      menuColor(g,menuTheme.secondary); g.rectangle('fill',5,27,310,19)
+      menuText(g,panel.name:gsub('_',' '),10,28,300,17,menuTheme.ink)
       if not panel.view then
         local entries={'RADAR HUD: '..(pref(game,'radar_hud') and 'ON' or 'OFF'),'HUD SETTINGS','VIEW AREA'}
         for j,label in ipairs(entries) do
           local y=52+(j-1)*30
-          if panel.index==j then g.setColor(.72,.84,.61,1); g.rectangle('fill',8,y-3,304,26) end
-          g.setColor(.12,.22,.15,1); g.print(label,12,y)
+          if panel.index==j then menuColor(g,menuTheme.selected); g.rectangle('fill',8,y-3,304,26) end
+          menuText(g,label,12,y,296,20,menuTheme.ink)
         end
-        g.print('UP/DOWN: SELECT   A: OPEN   B: BACK',10,196)
       else
+        menuColor(g,menuTheme.ink)
         for j=1,7 do
           local line=panel.lines[panel.offset+j]; local y=50+(j-1)*20
           if line then
@@ -2587,7 +2602,6 @@ local function radar(mod,pref,openSettings,setPref)
             end
           end
         end
-        g.print('UP/DOWN: SCROLL   B: BACK',10,196)
       end
     end)
     g.pop()
@@ -2646,23 +2660,19 @@ return function(mod)
    local ok,err=pcall(function()
      local W,H=vp.width or vp.gameWidth,vp.height or vp.gameHeight
      local s=math.min(W/350,H/240); g.translate((W-280*s)/2,(H-210*s)/2); g.scale(s,s)
-     g.setColor(.12,.22,.15,1); g.rectangle("fill",0,0,280,210)
-     g.setColor(.95,.97,.88,1); g.rectangle("fill",3,3,274,204)
-     -- Soft organic banner: dark outline, muted sage panel and irregular lower edge.
-     g.setColor(.12,.22,.15,1); g.rectangle("fill",4,4,272,33,3)
-     g.setColor(.48,.62,.43,1); g.rectangle("fill",6,6,268,24,3)
-     g.polygon("fill",6,26,58,28,100,30,134,27,166,31,206,27,244,29,274,26,274,33,6,33)
-     g.setColor(.95,.97,.88,1); g.print("DEXNAV",12,11)
-     for j,label in ipairs(panel.entries) do local y=42+(j-1)*23; if j==panel.index then g.setColor(.72,.84,.61,1); g.rectangle("fill",8,y-2,264,21) end; g.setColor(.12,.22,.15,1); g.print(label,12,y) end
-     g.setColor(.12,.22,.15,1); g.rectangle("fill",5,151,270,16,2)
-     g.setColor(.95,.97,.88,1); g.print("MAP LEGEND",10,152,0,.82,.82)
+     menuChrome(g,280,210,"DEXNAV","A: OPEN   B: BACK")
+     for j,label in ipairs(panel.entries) do
+       local y=38+(j-1)*23
+       if j==panel.index then menuColor(g,menuTheme.selected); g.rectangle("fill",8,y-2,264,21) end
+       menuText(g,label,12,y,256,18,menuTheme.ink)
+     end
+     menuBand(g,5,144,270,16,"MAP LEGEND")
      local cells={{"MAP %",10},{"C ITEMS",57},{"T TRAINERS",105},{"? HIDDEN",170},{"E/Q EVENTS",226}}
      for i,c in ipairs(cells) do
-       g.setColor(.12,.22,.15,1); g.print(c[1],c[2],173,0,.70,.70)
-       if i>1 then g.setColor(.56,.65,.52,.85); g.rectangle("fill",c[2]-4,172,1,10) end
+       local right=cells[i+1] and cells[i+1][2]-6 or 271
+       menuText(g,c[1],c[2],164,right-c[2],14,menuTheme.ink,.70)
+       if i>1 then g.setColor(.56,.65,.52,.85); g.rectangle("fill",c[2]-4,166,1,10) end
      end
-     g.setColor(.12,.22,.15,1); g.rectangle("fill",5,190,270,18)
-     g.setColor(.95,.97,.88,1); g.print("A: OPEN   B: BACK",10,192)
    end); g.pop(); if not ok then mod.log:warn("DexNav: %s",tostring(err)); game.stack:pop() end
  end)
 end

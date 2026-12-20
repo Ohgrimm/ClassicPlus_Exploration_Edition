@@ -62,3 +62,7 @@ Promotes the playtested exp.3 branch. New installations default to DexNav OFF, S
 ## 1.1.0 alpha development
 
 See [alpha development history and validation](docs/ALPHA_RECOVERY.md) and the original [R5 notes](docs/R5_NOTES.txt). R5 is an experimental checkpoint, not a release.
+
+### alpha.10-preview-fix.2-r6
+
+Shared menu palette and header/footer geometry; removal of recovery actions from submenus of up to three catalog entries (root exempt); old compact visibility/order overrides ignored, setting values preserved. Lua 5.4 and headless menu tests passed; Android/Recompa test pending. See [R6 notes](docs/R6_NOTES.txt).

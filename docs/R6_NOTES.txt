@@ -1,0 +1,14 @@
+CLASSIC PLUS - EXPLORATION EDITION / R6 EXPERIMENTAL
+Base: exact Preview Fix 2 R5 source. Mod ID and API 3 unchanged; declared games red/blue/yellow.
+
+R6 - Interface consistency and compact settings menus
+- Shared menu palette and header/footer geometry: the existing map label/frame dark green and cream text carry through DexNav, all mod settings pages, contextual help and the full PokéRadar panel. Selected rows use the same soft green. Titles, values and footer text are fitted to their allocated space.
+- The native Town Map/Pokedex calls remain unchanged. Local/World map decoration uses the shared palette constants without changing the color or opacity of existing HUDs. Radar HUD layout and independent map/radar preferences are not changed.
+- Compact submenus with up to three catalog entries no longer expose Customize Menu or Restore Defaults. Count excludes recovery and back/exit actions, and uses the full catalog, not a transient visibility state. Main/root is intentionally exempt so recovery remains accessible. Larger menus retain both actions at the end.
+- Existing saved values are preserved. Old compact-page visibility/order overrides are ignored (not deleted), so options cannot become inaccessible. The containing menu can still hide the compact submenu as a single item. Normal context-sensitive visibility is unchanged.
+- B navigation remains available even if a menu has no visible rows. The version label is MAP SETTINGS - FIX 2 R6.
+
+VALIDATION (2026-12-20)
+- Lua 5.4 compilation and headless mock test passed; audited 80 configurable pages (31 compact); main and larger menus retain recovery; compact rows remain accessible with legacy hidden settings. Exercised drawing-call geometry in all pages, contextual help, DexNav and Radar. This is NOT a native Recompa/LÖVE rendering test.
+- Maintainer reports successful play across three Gen I games for the latest build previously tested. Exact R5 ZIP was not identified, so R5/R6 compatibility is not certified by that report.
+- Android: verify header/footer style, longer page titles, values and HELP; check marker style submenus and START > ADVANCED, verify parent Customize still hides a child submenu, B returns correctly, and existing preferences retain values. Check Red/Blue/Yellow, save/reload, map/radar/trail/Flash behavior. Keep the R5 ZIP and backup saves; never enable both with the same mod ID.
