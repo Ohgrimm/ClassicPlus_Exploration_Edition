@@ -57,3 +57,8 @@ Promotes the playtested exp.3 branch. New installations default to DexNav OFF, S
 1.0.1: Town Map inventory is retained; navigation requires the item. Radar HUD requires observed Pokedex START entry. Existing saves with previously removed Town Map may need recovery. Optional features remain manual by default.
 
 1.0.2: On first START menu after acquisition, records Town Map in campaign flags, frees bag slot and enables DexNav, preview and radar HUD once when Pokedex is available. Custom flag serialization requires in-game verification.
+
+
+## 1.1.0 alpha development
+
+See [alpha development history and validation](docs/ALPHA_RECOVERY.md) and the original [R5 notes](docs/R5_NOTES.txt). R5 is an experimental checkpoint, not a release.
