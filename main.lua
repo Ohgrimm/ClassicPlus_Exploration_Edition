@@ -417,9 +417,22 @@ local function navigation(mod)
   -- R3: optional advanced detail and compact Start sidebar, separate environments.
   for _,p in ipairs({"world","start_world"}) do
     addNumber({},"NAME DETAIL",p.."_name_detail",0,0,2,1)
-    addNumber({},"NAME STYLE",p.."_name_style",0,0,1,1)
+    -- Keep the original style indices (0 CLEAN, 1 BOXED) for existing saves.
+    addNumber({},"NAME STYLE",p.."_name_style",0,0,2,1)
     addNumber({},"NAME SCALE",p.."_name_scale",100,50,150,10)
     addNumber({},"NAME OPACITY",p.."_name_alpha",90,0,100,5)
+    addToggle({},"CITY / TOWN NAMES",p.."_name_cities",true)
+    addToggle({},"ROUTE NAMES",p.."_name_routes",false)
+    addToggle({},"SPECIAL PLACE NAMES",p.."_name_places",true)
+    addToggle({},"CURRENT LOCATION ONLY",p.."_name_current",false)
+    addToggle({},"SHORT ROUTES",p.."_name_short_routes",true)
+    addToggle({},"SHORT CITY / TOWN NAMES",p.."_name_short_places",false)
+    addNumber({},"NAME CONTRAST",p.."_name_contrast",100,0,100,5)
+    addNumber({},"BOX OPACITY",p.."_name_box_alpha",78,0,100,5)
+    addToggle({},"BOX CONNECTOR",p.."_name_connector",true)
+    for _,kind in ipairs({"forest","cave","league","landmark"}) do
+      addToggle({},"WORLD "..kind:upper().." ICONS",p.."_icons_"..kind,true)
+    end
   end
   addNumber(extraPages.startradarconfig,"COLUMN WIDTH","start_radar_column_width",21,12,28,1)
   addNumber(extraPages.startradarconfig,"ROW SPACING","start_radar_row_spacing",25,0,100,5)
@@ -592,6 +605,17 @@ local function navigation(mod)
       custom.start_radar_content_align=0; custom.start_radar_fill_rows=false
       custom.previewFix2R5=true; mod.save:set("navigationSettings",custom)
     end
+    if not custom.previewFix2R7 then
+      -- Translate the three legacy detail modes into the new explicit filters.
+      -- Never overwrite a previously saved new option.
+      for _,p in ipairs({"world","start_world"}) do
+        local detail=tonumber(custom[p.."_name_detail"])
+        if detail==nil then detail=tonumber((mod.options:get(p.."_name_detail"))) or 0 end
+        if custom[p.."_name_routes"]==nil then custom[p.."_name_routes"]=detail~=0 end
+        if custom[p.."_name_current"]==nil then custom[p.."_name_current"]=detail==2 end
+      end
+      custom.previewFix2R7=true; mod.save:set("navigationSettings",custom)
+    end
     if custom.previewFix2Render2 then return end
     startProfile()
     for _,pr in pairs(custom.startStyleProfiles) do if type(pr)=="table" then
@@ -700,7 +724,12 @@ local function navigation(mod)
     local f=g.getFont(); local unit=math.min(w,h)
     local key=p..(circular and "_arc_" or "_square_")
     -- Relative to actual map, not the unscaled UI font alone. The user controls thickness.
-    return math.max(1,math.min(unit*.28,math.max(unit*.075,labelBase(w,h)*1.65)*opt(key.."thickness")/100))
+    local thick=math.max(1,math.min(unit*.28,math.max(unit*.075,labelBase(w,h)*1.65)*opt(key.."thickness")/100))
+    local lowerKey=previewScope and p.."_lower_label" or p.."_lower"
+    if value(p.."_label_on") or value(lowerKey) then
+      thick=math.max(thick,math.max(3,math.min(unit*.28,labelBase(w,h)*1.15)))
+    end
+    return thick
   end
   local function labelHeight(p,w,h,lower)
     local f=g.getFont(); local k=p..(lower and "_bottom_" or "_top_")
@@ -944,21 +973,31 @@ local function navigation(mod)
     end)
     return collected,ok and trainers or nil,hasEvent and events or nil
   end
-  -- Use only explicit dark state from native runtime, never infer FLASH from ownership.
-  local function darkState(game,pos)
+  -- Actual native lighting data is independent of presentation overrides.
+  local function nativeDarkState(game,pos)
     local id=tostring(pos.mapId):upper():gsub("[^A-Z0-9]","")
     local map=game.overworld and game.overworld.map
     local def=map and map.def
     local darkArea=id:find("ROCKTUNNEL",1,true)~=nil or (def and def.dark==true)
     if not darkArea then return false,nil end
-    local override=opt("local_flash_state")
-    if override==1 then return true,false elseif override==2 then return true,true end
-    local ow=game.overworld
+    local ow=game.overworld or {}
     if type(ow.mapPalOffset)=="number" then return true,ow.mapPalOffset==0 end
     if type(ow.wMapPalOffset)=="number" then return true,ow.wMapPalOffset==0 end
     if type(ow.flashActive)=="boolean" then return true,ow.flashActive end
     -- Unknown engine field: conservative dark, with explicit manual override.
     return true,nil
+  end
+  local function darkState(game,pos)
+    local area,lit=nativeDarkState(game,pos)
+    if not area then return false,nil end
+    local override=opt("local_flash_state")
+    if override==1 then return true,false elseif override==2 then return true,true end
+    return area,lit
+  end
+  local function exploredPercent(visited,w,h)
+    local n=0
+    for yy=0,h-1 do for xx=0,w-1 do if visited[xx..":"..yy] then n=n+1 end end end
+    return w*h>0 and math.min(100,math.floor(100*n/(w*h))) or 0,n
   end
   local function discoveryRadius(game,pos)
     local area,lit=darkState(game,pos)
@@ -1281,12 +1320,8 @@ local function navigation(mod)
       end
     end)
     if not okActors and not actorWarned then actorWarned=true; mod.log:warn("CP03 actors: %s",tostring(actorError)) end
-    local complete=false
-    if value("fog") and value("fog_complete") and not darkArea then
-      local count=0
-      for yy=0,o.height-1 do for xx=0,o.width-1 do if visited[xx..":"..yy] then count=count+1 end end end
-      complete=count*100>=o.width*o.height*opt("fog_threshold")
-    end
+    local progress,count=exploredPercent(visited,o.width,o.height)
+    local complete=value("fog") and value("fog_complete") and not darkArea and count*100>=o.width*o.height*opt("fog_threshold")
     if (value("fog") and not complete) or darkArea then
       for yy=math.floor(oy*o.height/h),math.ceil((oy+rh)*o.height/h)-1 do
         for xx=math.floor(ox*o.width/w),math.ceil((ox+rw)*o.width/w)-1 do
@@ -1359,9 +1394,9 @@ local function navigation(mod)
       local lx,ly,lw=circular and cx-radius or bx,circular and cy-radius or by,circular and radius*2 or rw*u
       local parts={}
       if value("exploration_progress") then
-        local n=0; for yy=0,o.height-1 do for xx=0,o.width-1 do if visited[xx..":"..yy] then n=n+1 end end end
-        parts[#parts+1]=string.format("MAP=%d%%",complete and 100 or math.floor(100*n/(o.width*o.height)))
-        if darkArea then parts[#parts+1]=flashLit==true and "FLASH" or "DARK" end
+        parts[#parts+1]=string.format("MAP=%d%%",progress)
+        local nativeDark,nativeLit=nativeDarkState(game,pos)
+        if nativeDark and nativeLit~=nil then parts[#parts+1]=nativeLit and "FLASH" or "DARK" end
       end
       do
         local c,t,e=areaCounts(game,pos,live)
@@ -1440,9 +1475,11 @@ local function navigation(mod)
         end end
       end
     end
-    for i=1,#specs do local p=icons[i]; if p then
+    for i=1,#specs do local p=icons[i]
+      local kind=p and ({"forest","cave","league"})[p.kind] or "landmark"
+      if p and value("world_icons_"..kind) then
       local xx,yy=x+(p.x+2.5)*u,y+(p.y+1.5)*u
-      local r,aa=styled(({"world_forest","world_cave","world_league"})[p.kind] or "world_landmark",u*.43,a)
+      local r,aa=styled("world_"..kind,u*.43,a)
       color({.12,.20,.14},aa); g.rectangle("fill",xx-r,yy-r,2*r,2*r)
       local k=p.kind
       if k==1 then color({.35,.85,.35},aa); g.polygon("fill",xx,yy-r,xx-r,yy+r*.55,xx+r,yy+r*.55)
@@ -1456,49 +1493,80 @@ local function navigation(mod)
       elseif k==9 then color({.9,.86,.7},aa); g.polygon("fill",xx-r,yy,xx+r,yy,xx+r*.5,yy+r*.7,xx-r*.5,yy+r*.7); g.rectangle("fill",xx-r*.45,yy-r*.65,r*.9,r*.65) end
     end end
   end
+  local function worldNameEntry(id,e,currentId,currentX,currentY)
+    local cx,cy=coords(e); if not cx or not cy then return end
+    local raw=tostring(e.name or id):gsub("_"," "):gsub("<PK><MN>","POKEMON")
+    local normalized=raw:upper()
+    local route=normalized:match("ROUTE%s*(%d+)")
+    local place=normalized:match(" CITY$") or normalized:match(" TOWN$")
+    local category=route and "routes" or (place and "cities" or "places")
+    if not value("world_name_"..category) then return end
+    local current=id==currentId
+    if value("world_name_current") and not (current or (cx==currentX and cy==currentY)) then return end
+    local name=raw
+    if route then name=value("world_name_short_routes") and ("R"..route) or ("ROUTE "..route)
+    elseif place and value("world_name_short_places") then name=normalized:gsub(" CITY$",""):gsub(" TOWN$","") end
+    return {cx=cx,cy=cy,name=name,key=normalized,route=route~=nil,current=current,id=tostring(id)}
+  end
   local function worldNames(locations,x,y,u,a,currentId)
     if not value("world_map_names") then return end
     local labels,unique={},{}
-    local detail,style=opt("world_name_detail"),opt("world_name_style")
+    local style=opt("world_name_style")
     local nameAlpha=a*opt("world_name_alpha")/100
     if nameAlpha<=0 then return end
+    local contrast=opt("world_name_contrast")/100
     local currentX,currentY=coords(locations[currentId])
     for id,e in pairs(locations) do
-      local cx,cy=coords(e)
-      if cx and cy then
-        local name=tostring(e.name or id):gsub("_"," ")
-        local route=name:upper():match("ROUTE%s*(%d+)")
-        name=route and ("R"..route) or name:gsub("<PK><MN>","POKEMON")
-        local key=name:upper()
-        local eligible=detail==1 or (detail==0 and not route) or (detail==2 and (id==currentId or (cx==currentX and cy==currentY)))
-        if eligible and not unique[key] then
-          unique[key]=true
-          labels[#labels+1]={x=x+(cx+2.5)*u,y=y+(cy+1.5)*u,name=name,route=route~=nil,current=id==currentId}
-        end
-      end
+      local entry=worldNameEntry(id,e,currentId,currentX,currentY)
+      if entry then labels[#labels+1]=entry end
     end
-    table.sort(labels,function(a,b) if a.current~=b.current then return a.current end; if a.route~=b.route then return not a.route end return a.name<b.name end)
-    local used={}; local f=g.getFont(); local scale=math.min(.70,u/21)*opt("world_name_scale")/100
-    if scale<=0 then return end
-    for _,p in ipairs(labels) do
-      local w,h=f:getWidth(p.name)*scale+4,f:getHeight()*scale+2
-      for _,dy in ipairs({-h,2,-2*h,h+2,-3*h,2*h+2,-4*h,3*h+2}) do
-        local xx,yy=clamp(p.x-w/2,x,x+20*u-w),p.y+dy; local ok=xx>=x and xx+w<=x+20*u and yy>=y and yy+h<=y+18*u
-        for _,b in ipairs(used) do if xx<b.x+b.w and xx+w>b.x and yy<b.y+b.h and yy+h>b.y then ok=false end end
-        if ok then
-          if style==1 then
-            g.setColor(.93,.91,.72,.65*nameAlpha); g.setLineWidth(1)
-            g.line(p.x,p.y,clamp(p.x,xx+2,xx+w-2),clamp(p.y,yy+1,yy+h-1))
-            g.setColor(.12,.22,.15,.78*nameAlpha); g.rectangle("fill",xx,yy,w,h,2)
-          else
-            -- A small shadow, no solid background or connector line.
-            g.setColor(.09,.14,.10,nameAlpha); g.print(p.name,xx+3,yy+2,0,scale,scale)
+    table.sort(labels,function(a,b)
+      if a.current~=b.current then return a.current end
+      if a.route~=b.route then return not a.route end
+      if a.key==b.key then return a.id<b.id end
+      return a.key<b.key
+    end)
+    local used={}; local f=g.getFont()
+    local baseScale=math.min(.70,u/21)*opt("world_name_scale")/100
+    if baseScale<=0 then return end
+    for _,p in ipairs(labels) do if not unique[p.key] then
+      unique[p.key]=true
+      local px,py=x+(p.cx+2.5)*u,y+(p.cy+1.5)*u
+      local scale=math.min(baseScale,math.max(0,20*u-6)/math.max(1,f:getWidth(p.name)))
+      if scale>0 then
+        local w,h=f:getWidth(p.name)*scale+4,f:getHeight()*scale+2
+        for _,dy in ipairs({-h,2,-2*h,h+2,-3*h,2*h+2,-4*h,3*h+2}) do
+          local xx,yy=clamp(px-w/2,x,x+20*u-w),py+dy
+          local ok=xx>=x and xx+w<=x+20*u and yy>=y and yy+h<=y+18*u
+          for _,b in ipairs(used) do if xx<b.x+b.w and xx+w>b.x and yy<b.y+b.h and yy+h>b.y then ok=false end end
+          if ok then
+            if style==1 then
+              if value("world_name_connector") then
+                menuColor(g,menuTheme.text,.65*nameAlpha*contrast); g.setLineWidth(1)
+                g.line(px,py,clamp(px,xx+2,xx+w-2),clamp(py,yy+1,yy+h-1))
+              end
+              local bgAlpha=nameAlpha*opt("world_name_box_alpha")/100
+              menuColor(g,menuTheme.band,bgAlpha); g.rectangle("fill",xx,yy,w,h,2)
+              if contrast>0 and bgAlpha>0 then
+                menuColor(g,menuTheme.border,bgAlpha*contrast*.65); g.rectangle("line",xx+.5,yy+.5,w-1,h-1,2)
+              end
+            elseif contrast>0 then
+              menuColor(g,menuTheme.border,nameAlpha*contrast)
+              local d=math.max(.5,scale*f:getHeight()*.075)
+              if style==2 then
+                for _,offset in ipairs({{-d,0},{d,0},{0,-d},{0,d},{-d,-d},{-d,d},{d,-d},{d,d}}) do
+                  g.print(p.name,xx+2+offset[1],yy+1+offset[2],0,scale,scale)
+                end
+              else
+                g.print(p.name,xx+2+d,yy+1+d,0,scale,scale)
+              end
+            end
+            menuColor(g,menuTheme.text,nameAlpha); g.print(p.name,xx+2,yy+1,0,scale,scale)
+            used[#used+1]={x=xx,y=yy,w=w,h=h}; break
           end
-          g.setColor(1,1,.9,nameAlpha); g.print(p.name,xx+2,yy+1,0,scale,scale)
-          used[#used+1]={x=xx,y=yy,w=w,h=h}; break
         end
       end
-    end
+    end end
   end
   local function worldMap(game,vp,pos,preview)
     local tm=game.data and game.data.field and game.data.field.townMap
@@ -1775,8 +1843,21 @@ local function navigation(mod)
     local p=env.."world"; local tag=env=="" and "world" or "startworld"
     local labelPage=env=="" and "worldlabel" or "startworldlabelpage"
     local namePage=tag.."namepage"
-    pages[namePage]={{"NAME DETAIL",p.."_name_detail",0,2,1},{"NAME STYLE",p.."_name_style",0,1,1},{"FONT SCALE",p.."_name_scale",50,150,10},{"TEXT OPACITY",p.."_name_alpha",0,100,5}}
+    local appearance=tag.."nameappearance"
+    pages[namePage]={{"CITY / TOWN NAMES",p.."_name_cities"},{"ROUTE NAMES",p.."_name_routes"},{"SPECIAL PLACE NAMES",p.."_name_places"},{"CURRENT LOCATION ONLY",p.."_name_current"},{"SHORT ROUTES",p.."_name_short_routes"},{"SHORT CITY / TOWN NAMES",p.."_name_short_places"},{"APPEARANCE",appearance}}
+    pages[appearance]={{"NAME STYLE",p.."_name_style",0,2,1},{"FONT SCALE",p.."_name_scale",50,150,10},{"TEXT OPACITY",p.."_name_alpha",0,100,5},{"CONTRAST",p.."_name_contrast",0,100,5},{"BOX OPACITY",p.."_name_box_alpha",0,100,5},{"BOX CONNECTOR",p.."_name_connector"}}
     pages[labelPage][#pages[labelPage]+1]={"LOCATION NAME SETTINGS",namePage}
+    local parent=env=="" and "worldmap" or "startworldpage"
+    local markerPage=tag.."markers"
+    local playerKey=env=="" and "show_world_player" or "start_show_world_player"
+    local stylePage=env=="" and "worldstyles" or "startworldstyles"
+    -- Existing switches and style page move to the single marker menu.
+    for i=#pages[parent],1,-1 do
+      local k=pages[parent][i][2]
+      if k==p.."_icons" or k==playerKey or k==stylePage then table.remove(pages[parent],i) end
+    end
+    pages[markerPage]={{"LANDMARK ICONS",p.."_icons"},{"PLAYER POSITION",playerKey},{"FORESTS",p.."_icons_forest"},{"CAVES",p.."_icons_cave"},{"LEAGUE",p.."_icons_league"},{"OTHER LANDMARKS",p.."_icons_landmark"},{"MARKER STYLES",stylePage}}
+    pages[parent][#pages[parent]+1]={"MARKERS",markerPage}
   end
   -- The Overworld Local Map owns its zoom and style; quick menu shortcuts still work.
   for i=#pages.overworldpage,1,-1 do
@@ -1791,7 +1872,7 @@ local function navigation(mod)
     for _,r in ipairs(pages[parent]) do
       local k=r[2]
       if k=="back" or k=="reset" or k=="reset_page" or k=="customize_menu" then
-      elseif r[1]=="SIZE" or r[1]=="MAP SCALE" or r[1]=="OPACITY" or r[1]=="MAP STYLE" or r[1]=="DISPLAY MODE" or r[1]=="RADAR HUD" or r[1]=="LAYOUT" or r[1]=="LABELS" or r[1]=="LABEL SETTINGS" or r[1]=="LOCAL MAP" or r[1]=="WORLD MAP" or r[1]=="RADAR CONFIG" or r[1]=="START MENU MAP" or r[1]=="FOG OF WAR" then basic[#basic+1]=r
+      elseif r[1]=="SIZE" or r[1]=="MAP SCALE" or r[1]=="OPACITY" or r[1]=="MAP STYLE" or r[1]=="DISPLAY MODE" or r[1]=="RADAR HUD" or r[1]=="LAYOUT" or r[1]=="LABELS" or r[1]=="LABEL SETTINGS" or r[1]=="LOCAL MAP" or r[1]=="WORLD MAP" or r[1]=="RADAR CONFIG" or r[1]=="START MENU MAP" or r[1]=="FOG OF WAR" or r[1]=="MARKERS" then basic[#basic+1]=r
       else advanced[#advanced+1]=r end
     end
     if parent=="startmenupage" then advanced[#advanced+1]={"SAFE MARGIN","start_map_margin",0,8,1} end
@@ -1894,6 +1975,7 @@ local function navigation(mod)
         local framed=(prefix:find("local",1,true) and dragon and value(prefix.."_arc")) or ((not prefix:find("local",1,true) or not dragon) and (value(prefix.."_square_on") or value(prefix.."_square_arc")))
         if framed and (r[1]=="BACKGROUND" or r[1]=="BAR HEIGHT" or r[1]=="BAR GAP" or (r[1]=="OFFSET X" and prefix:find("local",1,true) and dragon) or r[1]=="ROUNDED LABEL" or r[1]=="LABEL RADIUS" or r[1]=="FIT TO TEXT" or r[1]=="TEXT PADDING") then show=false end
       end
+      if (k:match("_name_box_alpha$") or k:match("_name_connector$")) and opt(k:gsub("_name_.+$","_name_style"))~=1 then show=false end
       if (k=="radar_radius" and not value("radar_round")) or (k=="start_radar_radius" and not value("start_radar_round")) then show=false end
       if (k=="fogpage" and not value("fog")) or (k=="startfogpage" and not value("start_fog")) then show=false end
       if (k=="fog_threshold" and not value("fog_complete")) or (k=="start_fog_threshold" and not value("start_fog_complete")) then show=false end
@@ -1999,7 +2081,13 @@ local function navigation(mod)
       {"_corner$","Select a preset anchor instead of manual coordinates."},
       {"_[xy]$","Adjust the position along the selected axis."},
       {"_name_detail$","PLACES shows locations, ALL includes routes, CURRENT shows only the current location."},
-      {"_name_style$","CLEAN uses plain text; BOXED draws a background behind names."},
+      {"_name_style$","CLEAN uses a small shadow, BOXED uses a label background, OUTLINED draws a stronger text outline."},
+      {"_name_contrast$","Control shadow or outline intensity, or the box border and connector strength."},
+      {"_name_box_alpha$","Adjust the background opacity of BOXED names independently from text."},
+      {"_name_connector$","Draw a line from each box to its fixed location."},
+      {"_name_current$","Restrict displayed names to the current world-map location, subject to enabled categories."},
+      {"_name_short_routes$","Use R1 rather than ROUTE 1."},
+      {"_name_short_places$","Remove CITY or TOWN from place names."},
       {"_map_names$","Show names on the world map itself, independently of its top and bottom captions."},
       {"^radar_rank_","Choose the order of this encounter category in the radar."},
       {"^radar_show_","Show or hide this encounter category in the radar."},
@@ -2174,12 +2262,14 @@ local function navigation(mod)
       title=prefix.." > "..kind.." > "..(settings.page:match("framepage$") and "FRAME" or settings.page:match("toplabel$") and "TOP LABEL" or "BOTTOM LABEL")
     end
     if settings.page=="customize_menu" then title="CUSTOMIZE > "..tostring(settings.customTarget or "MAIN"):upper() end
-    if settings.page=="main" or settings.page=="fullmain" then title="MAP SETTINGS - FIX 2 R6" end
+    if settings.page=="main" or settings.page=="fullmain" then title="MAP SETTINGS - FIX 2 R7" end
     if advancedParents[settings.page] then
       local env=settings.page:match("^start") and "START" or "OVERWORLD"
       local kind=settings.page:find("radar",1,true) and "RADAR" or (settings.page:find("world",1,true) and "WORLD" or (settings.page:find("local",1,true) and "LOCAL" or "MENU"))
       title=env.." > "..kind.." > ADVANCED"
-    elseif settings.page:match("namepage$") then title=(settings.page:match("^start") and "START" or "OVERWORLD").." > WORLD > NAMES" end
+    elseif settings.page:match("namepage$") then title=(settings.page:match("^start") and "START" or "OVERWORLD").." > WORLD > NAMES"
+    elseif settings.page:match("nameappearance$") then title=(settings.page:match("^start") and "START" or "OVERWORLD").." > WORLD > NAME APPEARANCE"
+    elseif settings.page:match("worldmarkers$") then title=(settings.page:match("^start") and "START" or "OVERWORLD").." > WORLD > MARKERS" end
     if settings.page=="worldstyles" then title="OVERWORLD > WORLD > MARKERS" elseif settings.page=="startworldstyles" then title="START > WORLD > MARKERS" end
     menuChrome(g,290,hUnits,title,"D-PAD: ADJUST  A: OPEN  B: BACK  SELECT: HELP")
     for i,r in ipairs(rows) do
@@ -2195,7 +2285,7 @@ local function navigation(mod)
       elseif k=="zoom_mode" or k=="start_zoom_mode" then v=({"FIXED","AUTO"})[opt(k)+1] or "AUTO"
       elseif k:match("_terrain_mode$") then v=({"LEGACY","SOFT","VIVID"})[opt(k)+1]
       elseif k:match("_name_detail$") then v=({"PLACES","ALL","CURRENT"})[opt(k)+1]
-      elseif k:match("_name_style$") then v=({"CLEAN","BOXED"})[opt(k)+1]
+      elseif k:match("_name_style$") then v=({"CLEAN","BOXED","OUTLINED"})[opt(k)+1]
       elseif k:match("_dark_mode$") then v=({"OFF","CLASSIC","DYNAMIC"})[opt(k)+1]
       elseif k:match("_flash_state$") then v=({"AUTO","DARK","LIT"})[opt(k)+1]
       elseif k=="radar_horizontal" then v=value(k) and "HORIZONTAL" or "VERTICAL"

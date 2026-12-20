@@ -1,4 +1,4 @@
-> **Development branch — 1.1.0-alpha.10-preview-fix.2-r6.** Experimental UI-consistency checkpoint. The main branch retains v1.0.2 and `development/alpha10-r5` retains the recovered R5. See [R6 notes](docs/R6_NOTES.txt) and [alpha history](docs/ALPHA_RECOVERY.md). Red, Blue and Yellow are declared targets; native R6 validation remains pending.
+> **Development branch — 1.1.0-alpha.10-preview-fix.2-r7.** Experimental map information and World Map overlay checkpoint. The main branch retains v1.0.2; previous R5 and R6 branches remain intact. See [R7 notes](docs/R7_NOTES.txt). Red, Blue and Yellow are declared targets, not yet independently validated for R7 on Android.
 
 # Classic Plus — Exploration Edition
 

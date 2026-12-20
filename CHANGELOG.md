@@ -66,3 +66,7 @@ See [alpha development history and validation](docs/ALPHA_RECOVERY.md) and the o
 ### alpha.10-preview-fix.2-r6
 
 Shared menu palette and header/footer geometry; removal of recovery actions from submenus of up to three catalog entries (root exempt); old compact visibility/order overrides ignored, setting values preserved. Lua 5.4 and headless menu tests passed; Android/Recompa test pending. See [R6 notes](docs/R6_NOTES.txt).
+
+### alpha.10-preview-fix.2-r7
+
+Shared actual Local Map exploration percentage and native lighting status; consistent text across decoration styles. Independent World Map name categories, abbreviated text, three name styles, contrast and box controls; independent marker category switches. Existing R6 menu rules retained. Lua 5.4 and headless tests passed; Android/Recompa validation pending. See [R7 notes](docs/R7_NOTES.txt).
