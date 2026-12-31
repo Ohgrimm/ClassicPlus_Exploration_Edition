@@ -1,10 +1,28 @@
-# Installation
+# Installation / Instalação
 
-1. Back up your save and mod preferences.
-2. Download the original ClassicPlus_Exploration_Edition_v1.0.2.zip from the release assets.
-3. Import it using Gen1Recomp’s mod interface. Replace earlier Classic Plus navigation/DexNav builds; do not enable them together (same mod ID).
-4. Enable the mod and load Pokémon Red.
-5. Receive the Pokédex from Oak and the Town Map from the rival’s sister. Open START to trigger automatic unlocking. The Town Map is removed from the bag by design.
-6. Use DexNav > Settings to customize the interface. In classic mode, SELECT on Pokédex opens PokéRadar; SELECT on Town Map opens map settings.
+1. Back up your native Gen1recomp save and prior mods. Keep the backup until
+   testing is complete.
+2. Download `ClassicPlus_Exploration_Edition_v1.1.0-alpha.10-preview-fix.2-r38.zip` from the repository's latest [release](https://github.com/Ohgrimm/ClassicPlus_Exploration_Edition/releases).
+   Do not unpack it or import a GitHub auto-generated source archive.
+3. Disable earlier versions of Exploration, obsolete CP01/CP02 and Complete Edition.
+4. Import the ZIP in the native mod manager. Enable Exploration and restart the game.
+5. For the three modules together, use Exploration R38 + Items Alpha 2 Fix 4 +
+   Battle Alpha 4, or use Complete by itself. Settings are in the mod manager;
+   Exploration's DexNav exposes available module options.
+6. Verify Red/Blue/Yellow on a test save. Save normally after events. Native
+   cartridge export/import may not preserve custom mod metadata. Stop and
+   restore a backup if progression is interrupted.
 
-If upgrading from an older build that already removed the Town Map, retain your backup. Recovery is not guaranteed. To report an issue, include game/mod versions, platform, other enabled mods and reproduction steps. Do not upload ROMs or personal saves publicly.
+## Português
+
+1. Faça backup do save e mantenha as versões anteriores para recuperação.
+2. Baixe o ZIP nomeado acima e importe diretamente no gerenciador, sem extrair.
+3. Desative versões anteriores desta edição, CP01/CP02 e a Complete.
+4. Ative Exploration, reinicie o jogo e teste em uma cópia do save.
+5. Para utilizar todas as edições, instale as três versões atuais separadas
+   **ou** apenas a Complete Beta 1. Nunca as duas formas ao mesmo tempo.
+6. Informe bugs em [Issues](https://github.com/Ohgrimm/ClassicPlus_Exploration_Edition/issues) com jogo, aparelho, módulos, passos,
+   resultado esperado e resultado observado. A validação real em Android está
+   pendente; preserve o backup.
+
+See [README](README.md) for scope and limitations, [LICENSE](LICENSE) for terms.

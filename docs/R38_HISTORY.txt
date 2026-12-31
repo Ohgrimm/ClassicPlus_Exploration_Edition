@@ -1,0 +1,60 @@
+Historical build notes: earlier Items version references and the missing Rocket caveat are superseded by Items Alpha 2 Fix 4.
+
+CLASSIC PLUS - EXPLORATION R38 - cumulative R36/R37/R38
+Compatible: Items Alpha 2 Fix 2; Battle Alpha 4. Keep mod IDs and save data.
+No R39 secret refuge or Complete Edition Beta 1.
+
+R36 - Trail transport
+Native walking uses the saved DOTS/FOOTSTEPS preference. Cycling draws
+parallel tire marks; surfing draws two waves. Each recorded point retains
+its mode and movement direction, so switching mode doesn't redraw previous
+points as the new vehicle. All existing trail size, length, alpha, color,
+outline, fog clipping and Classic/Dragon + Start/Overworld preferences stay.
+Map transitions and discontinuous same-map movement reset the trail. No
+trail in hidden Itemfinder mode.
+
+R37 - Safari
+Entrance steps 500 ($500), 1000 ($900), 2000 ($1600). All paid passes have
+30 Safari Balls, using the native session, step countdown, game-over,
+encounters, ball use and exit logic. B leaves; A confirms; insufficient
+funds don't debit. Native Yellow below-$500 special admission and its
+original reduced ball count remain available (soft-lock prevention).
+Paid passes start with their full step allowance when entering the zone.
+Field HUD shows remaining/total steps and remaining balls. Native START
+counter is patched for the selected pass. Existing in-game native Safari
+sessions stay active. Extra pass metadata is written into the native save
+table. Original cartridge export/import cannot preserve CP metadata.
+No new native game graphics or source assets included.
+
+R38 - Battle companion
+Install Battle Alpha 4 alongside R38: Mt. Moon scientist is eligible once
+after 4 badges and a native fossil choice; Dojo master after League and
+native Hitmon choice. See Battle Alpha 4 documentation for roster and prize.
+A loss or cancellation does not consume the encounter. A win marks it
+complete for battle purposes; missing storage room leaves only a pending
+claim, never requires a second victory. Native choice flags stay intact.
+R38 Local Map treats both completed story fights as defeated and consumes
+Battle's read-only availability, including pending reward. Ordinary
+rematches retain the configured 24h cooldown and the R marker.
+
+R35 game corner, trades, prices, TMs, fishing, MOVE7 and overrides retained.
+R38 also keeps the R35 champion catalog unlocked with a native Hall of Fame
+record, even if the temporary current-run champion flag is reset.
+Red/Blue full catalog 8 -> 26, Yellow 9 -> 29 if all definitions are present.
+R35's historical Rocket Master Ball seller gap remains Items-side.
+No new Items ZIP.
+
+TEST ON ANDROID (not yet done):
+- Backup your save outside a running Safari session before installing.
+- Walk, cycle, surf; change style/profile, transition, check Itemfinder.
+- Each Safari pass, cancel, poor Yellow admission, save/reload pass, run
+  out of balls/steps, leave early and refuse to leave; check both counters.
+- Both original fossil/Hitmon choices, badge/League requirements, defeat,
+  victory and full Bag/PC, reclaim and confirm no third battle.
+- Rematch R and 24h for regular trainers; settings, markets and Save.
+Native v0.4.17 interfaces reviewed, tests synthetic; real Android behavior
+and HUD positioning on the user's resolution require validation.
+
+Latest companion: Items Alpha 2 Fix 3 (optional for Exploration, recommended
+for the new Coin Case virtual reward x2 when in Bag slots 1-3). The legacy
+Fix 2 remains interoperable but lacks the new passive.
