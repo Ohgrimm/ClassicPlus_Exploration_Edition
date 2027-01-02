@@ -1,16 +1,16 @@
 # Classic Plus — Exploration Edition
 
-**Latest main build: v1.1.0-alpha.10-preview-fix.2-r42-fix.10**
+**Latest main build: v1.1.0-alpha.10-preview-fix.2-r42-fix.11**
 
 Navigation, customizable maps and discovery tools. Items and Pokémon can influence gameplay in configurable ways.
 
 ## Download
 
-- [Installable ZIP — v1.1.0-alpha.10-preview-fix.2-r42-fix.10](dist/ClassicPlus_Exploration_Edition_v1.1.0-alpha.10-preview-fix.2-r42-fix.10.zip)
+- [Installable ZIP — v1.1.0-alpha.10-preview-fix.2-r42-fix.11](dist/ClassicPlus_Exploration_Edition_v1.1.0-alpha.10-preview-fix.2-r42-fix.11.zip)
 - [SHA-256 checksum](dist/SHA256SUMS.txt)
 - [All releases](https://github.com/Ohgrimm/ClassicPlus_Exploration_Edition/releases)
 
-**Beta/alpha development build.** The Fix 10 controller update passed automated synthetic tests; Android validation of new functions remains pending. Back up your save. Do not load Complete alongside the standalone editions.
+**Beta/alpha development build.** The Fix 11 field and controller update passed automated synthetic tests; Android validation of new functions remains pending. Back up your save. Do not load Complete alongside the standalone editions.
 
 ## Profiles
 
@@ -19,6 +19,9 @@ Original, Ohgrimm (default), and Viola (alternative balance). Select in the mod 
 <details>
 <summary>Detailed changes and technical notes (spoilers)</summary>
 
+- [Fix 11 notes — English](FIX11_EN.md)
+- [Notas da Fix 11 — Português do Brasil](FIX11_PT-BR.md)
+- [Fix 11 test report](TEST_RESULTS_FIX11.json)
 - [Fix 10 notes — English](FIX10_EN.md)
 - [Notas da Fix 10 — Português do Brasil](FIX10_PT-BR.md)
 - [Fix 10 test report](TEST_RESULTS_FIX10.json)

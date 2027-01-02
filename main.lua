@@ -127,52 +127,43 @@ local function radarDockAnchor(bounds,W,H)
   end
   return anchor
 end
+local function fixedRadarPosition(bounds,W,H,box,w,h,scale,target)
+  if w<=0 or h<=0 or scale<=0 or box.w<=0 or box.h<=0 then return nil,nil,0 end
+  local L,T,R,B=box.x,box.y,box.x+box.w,box.y+box.h
+  local gap=safeMargin(W,H,5)
+  local cap=math.min(scale,box.w/w,box.h/h)
+  local function bestAt(sc)
+    local rw,rh=w*sc,h*sc
+    local tx,ty=target(sc)
+    local xs={math.max(L,math.min(R-rw,tx)),L,R-rw}
+    local ys={math.max(T,math.min(B-rh,ty)),T,B-rh}
+    for _,b in ipairs(bounds) do
+      xs[#xs+1]=b.left-gap-rw;xs[#xs+1]=b.right+gap
+      ys[#ys+1]=b.top-gap-rh;ys[#ys+1]=b.bottom+gap
+    end
+    local bx,by,score
+    for _,x in ipairs(xs) do for _,y in ipairs(ys) do
+      local ok=x>=L-1e-6 and y>=T-1e-6 and x+rw<=R+1e-6 and y+rh<=B+1e-6
+      if ok then for _,b in ipairs(bounds) do
+        if x<b.right+gap-1e-6 and x+rw>b.left-gap+1e-6 and y<b.bottom+gap-1e-6 and y+rh>b.top-gap+1e-6 then ok=false;break end
+      end end
+      if ok then local d=(x-tx)^2+(y-ty)^2;if not score or d<score then bx,by,score=x,y,d end end
+    end end
+    return bx,by
+  end
+  local x,y=bestAt(cap)
+  if x then return x,y,cap end
+  -- Only reduce the scale if no non-overlapping position physically fits.
+  local lo,hi=0,cap
+  for i=1,22 do local mid=(lo+hi)/2;if bestAt(mid) then lo=mid else hi=mid end end
+  if lo>.001 then x,y=bestAt(lo);if x then return x,y,lo end end
+  return nil,nil,0
+end
 local function attachedRadarPosition(bounds,W,H,margin,w,h,scale)
   local loc=radarDockAnchor(bounds,W,H)
-  if not loc or w<=0 or h<=0 or scale<=0 then return end
+  if not loc then return end
   local gap=safeMargin(W,H,5)
-  local left,top,right,bottom=margin,margin,W-margin,H-margin
-  local limit=math.min(scale,(loc.right-loc.left)/w)
-  if limit<=0 then return end
-  local function position(side,s)
-    local rw,rh=w*s,h*s
-    local x,y=math.max(left,loc.left),math.max(top,loc.top)
-    if side==1 then x=loc.right+gap
-    elseif side==2 then x=loc.left-gap-rw
-    elseif side==3 then y=loc.bottom+gap
-    else y=loc.top-gap-rh end
-    return x,y,rw,rh
-  end
-  local function fits(side,s)
-    local x,y,rw,rh=position(side,s)
-    if x<left-1e-6 or y<top-1e-6 or x+rw>right+1e-6 or y+rh>bottom+1e-6 then return false end
-    for _,b in ipairs(bounds) do
-      if x<b.right+gap-1e-6 and x+rw>b.left-gap+1e-6 and y<b.bottom+gap-1e-6 and y+rh>b.top-gap+1e-6 then return false end
-    end
-    return true
-  end
-  local best,preferred
-  for side=1,4 do
-    local s=limit
-    if not fits(side,s) then
-      local lo,hi=0,s
-      for i=1,22 do
-        local mid=(lo+hi)/2
-        if fits(side,mid) then lo=mid else hi=mid end
-      end
-      s=lo
-    end
-    if s>.001 and fits(side,s) then
-      local x,y=position(side,s)
-      local candidate={x=x,y=y,s=s}
-      if side==1 then preferred=candidate end
-      if not best or s>best.s+1e-6 then best=candidate end
-    end
-  end
-  -- Prefer the right edge of the top-left map unless that would severely
-  -- compress the HUD; on narrower screens use another non-overlapping side.
-  if preferred and preferred.s>=best.s*.65 then best=preferred end
-  if best then return best.x,best.y,best.s end
+  return fixedRadarPosition(bounds,W,H,{x=margin,y=margin,w=W-2*margin,h=H-2*margin},w,h,scale,function()return loc.right+gap,loc.top end)
 end
 -- Every mod panel uses the physical viewport, independent of native game zoom.
 local function menuViewport(vp,mode,rows,compact)
@@ -465,8 +456,13 @@ REGISTERED ITEMS=ITENS REGISTRADOS
 REGISTERED SHORTCUTS=ATALHOS REGISTRADOS
 PARTY=EQUIPE
 BAG=MOCHILA
-FIELD HMs=HMs DE CAMPO
-NO FIELD ACTIONS=SEM HMs DISPONIVEIS
+FIELD MOVES=FIELD MOVES
+FISHING=FISHING
+NO FIELD MOVES UNLOCKED=SEM GOLPES DESBLOQUEADOS
+NOT ACQUIRED=NAO OBTIDA
+UNAVAILABLE=INDISPONIVEL
+AVAILABLE=DISPONIVEL
+A: USE   B: BACK=A: USAR   B: VOLTAR
 RADAR CONFIG=CONFIG. DO RADAR
 RADAR SETTINGS=CONFIG. DO RADAR
 CATEGORY ORDER=ORDEM DE CATEGORIAS
@@ -1448,8 +1444,8 @@ do
   -- immediate native World API covers Bicycle and rods; other owned Bag
   -- items enter the native Bag USE callback, never TOSS. If the runtime
   -- menu shape differs, leave the selected Bag row for manual use.
-  local selectKeys={"up","down","left","right","a","b"}
-  local menuShortcuts={{id="@MENU_DEXNAV",label="DEXNAV"},{id="@MENU_DEX",label="POKEDEX"},{id="@MENU_MAP",label="TOWN MAP"},{id="@MENU_PARTY",label="PARTY"},{id="@MENU_BAG",label="BAG"},{id="@MENU_PC",label="PC"},{id="@MENU_HM",label="FIELD HMs"},{id="@FIELD_DIG",label="DIG"},{id="@FIELD_TELEPORT",label="TELEPORT"}}
+  local selectKeys={"up","down","left","right","a","b","start"}
+  local menuShortcuts={{id="@MENU_DEXNAV",label="DEXNAV"},{id="@MENU_DEX",label="POKEDEX"},{id="@MENU_MAP",label="TOWN MAP"},{id="@MENU_PARTY",label="PARTY"},{id="@MENU_BAG",label="BAG"},{id="@MENU_PC",label="PC"},{id="@MENU_HM",label="FIELD MOVES"},{id="@MENU_FISHING",label="FISHING"},{id="@FIELD_DIG",label="DIG"},{id="@FIELD_TELEPORT",label="TELEPORT"}}
   function Field22.registrationLabel(id)
     for _,r in ipairs(menuShortcuts) do if r.id==id then return cpLabel(r.label) end end
   end
@@ -1491,6 +1487,88 @@ do
     end
     return pref(game,"registered_"..key)
   end
+  local function partyKnows(game,move)
+    for _,mon in ipairs(game.save.party or {}) do if knowsMove(mon,move) then return true end end
+    return false
+  end
+  function Field22.fieldMoveRows(mod,pref,game)
+    local rows={};local available=actions(mod)
+    for _,move in ipairs({"CUT","FLY","SURF","STRENGTH","FLASH","DIG","TELEPORT"}) do
+      local k=move:lower();local unlocked=partyKnows(game,move);local ready=false
+      if escapeIds[move] then
+        unlocked=unlocked or hasEscapeTM(game.save,game.data,move) or tonumber(pref(game,"field_"..k.."_mode"))==2
+        ready=not not (Field22.escapeAllowed(game,move) and Field22.escapeUser(game,pref,move))
+      else
+        unlocked=unlocked or Field22.hmAcquired(game.save,game.data,move)
+        if move=="FLY" then
+          local ok,can=pcall(function()return mod.world:canFly()end);ready=ok and not not can
+        else ready=available[k]~=nil end
+      end
+      if unlocked or ready then rows[#rows+1]={id=move,label=move,enabled=ready} end
+    end
+    if #rows==0 then rows[1]={id="NONE",label="NO FIELD MOVES UNLOCKED",enabled=false} end
+    rows[#rows+1]={id="PARTY",label="PARTY",enabled=#(game.save.party or {})>0}
+    rows[#rows+1]={id="BACK",label="BACK",enabled=true}
+    return rows
+  end
+  function Field22.fishingRows(mod,pref,game)
+    local rows={};local fish=actions(mod).fish;local native={}
+    for _,rod in ipairs(fish and fish.rods or {}) do if type(rod)=="table" and rod.id then native[rod.id]=true end end
+    for _,id in ipairs({"OLD_ROD","GOOD_ROD","SUPER_ROD"}) do
+      local owned=not not bagHas(game,id)
+      rows[#rows+1]={id=id,label=id:gsub("_"," "),enabled=owned and native[id]==true,status=not owned and "NOT ACQUIRED" or nil}
+    end
+    rows[#rows+1]={id="BACK",label="BACK",enabled=true}
+    return rows
+  end
+  function Field22.openActionPanel(mod,pref,game,fishing)
+    local ow,save=game.overworld,game.save
+    local map=ow.map
+    local build=fishing and Field22.fishingRows or Field22.fieldMoveRows
+    local state={game=game,index=1,isMenu=true,isOpaque=false,screenId="CPFieldMoves",cpFieldActionPanel=true,fishing=fishing,rows=build(mod,pref,game)}
+    function state:draw() end
+    function state:update()
+      if game.stack:top()~=self then return end
+      if game.save~=save or game.overworld~=ow or ow.map~=map then game.stack:pop();return end
+      local input=game.input
+      if input:wasPressed("b") then game.stack:pop();return end
+      if input:wasPressed("up") then self.index=(self.index-2)%#self.rows+1
+      elseif input:wasPressed("down") then self.index=self.index%#self.rows+1 end
+      if not input:wasPressed("a") then return end
+      local row=self.rows[self.index];if not row or not row.enabled then return end
+      game.stack:pop()
+      if row.id=="BACK" then return end
+      if game.stack:top()~=ow or not idle(game,ow) then return end
+      local valid=false;for _,r in ipairs(build(mod,pref,game)) do if r.id==row.id and r.enabled then valid=true;break end end
+      if not valid then Field22.openActionPanel(mod,pref,game,fishing);return end
+      if fishing then mod.world:useFieldAction("fish",{rod=row.id})
+      elseif row.id=="PARTY" then mod.ui.push(game,"PartyMenu",{})
+      elseif row.id=="FLY" then mod.ui.push(game,"TownMap",{fly=true,onFly=function(mapId)
+        if game.save==save and game.overworld==ow and ow.map==map then mod.world:flyTo(mapId) end
+      end})
+      elseif escapeIds[row.id] then Field22.useEscape(game,pref,row.id)
+      else mod.world:useFieldAction(row.id:lower()) end
+    end
+    game.stack:push(state)
+  end
+  function Field22.drawActionPanel(game,vp,pref)
+    local state=game.stack:top()
+    if not (state and state.cpFieldActionPanel and state.game==game and love and love.graphics) then return end
+    local g=love.graphics
+    local x,y,w,h,sc=menuViewport(vp,pref(game,"menu_layout"),#state.rows,true)
+    local rh=math.min(22,(h-56)/#state.rows)
+    g.push("all");g.translate(x,y);g.scale(sc,sc)
+    menuChrome(g,w,h,state.fishing and "FISHING" or "FIELD MOVES","A: USE   B: BACK",panelBorder(game,pref))
+    for i,row in ipairs(state.rows) do
+      local yy=28+(i-1)*rh
+      if state.index==i then menuColor(g,menuTheme.selected);g.rectangle("fill",5,yy,w-10,rh) end
+      local color=row.enabled and menuTheme.ink or {.42,.42,.42}
+      local status=(row.id~="BACK" and row.id~="PARTY" and row.id~="NONE") and (row.status or (row.enabled and "AVAILABLE" or "UNAVAILABLE"))
+      menuText(g,cpLabel(row.label),9,yy,status and (w-20)*.58 or w-20,rh,color,.95)
+      if status then menuText(g,cpLabel(status),9+(w-20)*.60,yy,(w-20)*.40,rh,color,.72) end
+    end
+    g.pop()
+  end
   local function openRegisteredMenu(mod,pref,game,id)
     local s,ow=game.save,game.overworld
     local flags=s.flags or {}
@@ -1505,38 +1583,8 @@ do
       if #(s.party or {})>0 then mod.ui.push(game,"PartyMenu",{}) end
     elseif id=="@MENU_BAG" then
       mod.ui.push(game,"BagMenu",{})
-    elseif id=="@MENU_HM" then
-      local ok,Menu=pcall(require,"src.ui.Menu")
-      if not ok or not Menu.new then return end
-      local rows={};local map=ow.map
-      for _,k in ipairs({"cut","surf","strength","flash","dig","teleport"}) do
-        local move=k:upper()
-        local info=actions(mod)[k]
-        if escapeIds[move] then
-          info=Field22.escapeAllowed(game,move) and Field22.escapeUser(game,pref,move) and {label=move} or nil
-        end
-        if info then
-          local action=k
-          rows[#rows+1]={label=cpLabel(info.label or k:upper()),onSelect=function()
-            if game.save==s and game.overworld==ow and ow.map==map and game.stack:top()==ow and idle(game,ow) then
-              if escapeIds[move] then Field22.useEscape(game,pref,move) else mod.world:useFieldAction(action) end
-            end
-          end}
-        end
-      end
-      if mod.world.canFly and mod.world:canFly() then
-        rows[#rows+1]={label="FLY",onSelect=function()
-          mod.ui.push(game,"TownMap",{fly=true,onFly=function(mapId)
-            if game.save==s and game.overworld==ow and ow.map==map then mod.world:flyTo(mapId) end
-          end})
-        end}
-      end
-      -- Native party keeps target selection (for example Softboiled) and
-      -- its own HM compatibility rules; do not fake permissions.
-      if #rows==0 then rows[1]={label=cpLabel("NO FIELD ACTIONS"),onSelect=function()end} end
-      rows[#rows+1]={label=cpLabel("PARTY"),onSelect=function()if #(s.party or {})>0 then mod.ui.push(game,"PartyMenu",{}) end end}
-      rows[#rows+1]={label=cpLabel("BACK"),onSelect=function()end}
-      game.stack:push(Menu.new(game,rows,{tx=2,ty=0,tw=17,th=math.min(18,#rows*2+2)}))
+    elseif id=="@MENU_HM" or id=="@MENU_FISHING" then
+      Field22.openActionPanel(mod,pref,game,id=="@MENU_FISHING")
     end
   end
   local function invokeRegistered(mod,pref,game,key)
@@ -1842,8 +1890,7 @@ do
       if session.game~=game or session.save~=game.save or ow~=session.world or not ow
         or ow.map~=session.map or session.context~=Field22.context(game) or top~=ow then session.cancelled=true end
       local count,key=0,nil
-      local anyKey=input:isDown("start")
-      if anyKey or input:wasPressed("start") then session.cancelled=true end
+      local anyKey=false
       for _,k in ipairs(selectKeys) do
         local down=input:isDown(k) or input:wasPressed(k)
         if not input:isDown(k) then session.blocked[k]=nil end
@@ -1859,11 +1906,6 @@ do
         if count>1 or (session.key and key and session.key~=key) then session.cancelled=true
         elseif count==1 then session.key=key end
       elseif count>0 and session.key~=key then session.cancelled=true end
-      -- START is reserved; cancel the modifier, but keep normal START input
-      -- when the player presses START instead of one of the six registrations.
-      if input:wasPressed("start") and held and not session.key and count==0 then
-        session=nil;next(game,dt);return "suppress"
-      end
       if not held and not session.key and anyKey then
         -- Resume pre-existing movement as soon as SELECT is released.
         session=nil;next(game,dt);return "suppress"
@@ -1979,25 +2021,26 @@ do
   local hmItems={CUT={"HM_CUT","HM01","CASCADEBADGE"},FLY={"HM_FLY","HM02","THUNDERBADGE"},
     SURF={"HM_SURF","HM03","SOULBADGE"},STRENGTH={"HM_STRENGTH","HM04","RAINBOWBADGE"},
     FLASH={"HM_FLASH","HM05","BOULDERBADGE"}}
+  function Field22.hmAcquired(save,data,move)
+    local row=hmItems[move];if not row or not save or not data then return false end
+    local function ownsHM(id)
+      local n=save.inventory and save.inventory[id];local p=save.pcItems and save.pcItems[id]
+      return n==true or (type(n)=="number" and n>0) or p==true or (type(p)=="number" and p>0)
+    end
+    if ownsHM(row[1]) or ownsHM(row[2]) then return true end
+    for id,item in pairs(data.items or {}) do
+      local m=type(item)=="table" and item.machine
+      if type(m)=="table" and m.kind=="HM" and m.move==move and ownsHM(id) then return true end
+    end
+    return false
+  end
   function Field22.hmUser(save,data,move,onlyMon)
     local row=hmItems[move];if not row or not save or not data then return end
-    local inv=save.inventory or {}
-    local function owns(id)
-      local n=inv[id];return n==true or (type(n)=="number" and n>0)
-    end
     local gate=data.constants and data.constants.hmBadges and data.constants.hmBadges[move]
     local badge=type(gate)=="table" and gate.badge or row[3]
-    if not owns(badge) then return end
-    local function ownsHM(id)
-      local n=save.pcItems and save.pcItems[id]
-      return owns(id) or n==true or (type(n)=="number" and n>0)
-    end
-    local carried=ownsHM(row[1]) or ownsHM(row[2])
-    if not carried then for id,item in pairs(data.items or {}) do
-      local m=type(item)=="table" and item.machine
-      if type(m)=="table" and m.kind=="HM" and m.move==move and ownsHM(id) then carried=true;break end
-    end end
-    if not carried then return end
+    local n=save.inventory and save.inventory[badge]
+    if not (n==true or (type(n)=="number" and n>0)) then return end
+    if not Field22.hmAcquired(save,data,move) then return end
     for _,mon in ipairs(save.party or {}) do if not onlyMon or onlyMon==mon then
       local def=data.pokemon and data.pokemon[mon.species]
       for _,m in ipairs(def and def.tmhm or {}) do
@@ -2166,6 +2209,7 @@ do
   end
   function Field22.install(mod,pref)
     Field22.worldFeatures(mod,pref)
+    mod.hooks:wrap("render.hud",function(next,game,vp) next(game,vp);Field22.drawActionPanel(game,vp,pref) end)
     local rawController=Field22.rawController(mod,pref)
     mod.hooks:wrap("input.gamepad",rawController)
     local rawAttached=setmetatable({}, {__mode="k"})
@@ -2290,7 +2334,7 @@ local function navigation(mod)
       if migrateProfiles then migrateProfiles() end
       if cpViola and not custom.cpViolaSeeded then
         custom.cpViolaSeeded=true;custom.circle_map=false;custom.world_attach=0;custom.radar_hud=false;custom.start_radar_hud=true
-        custom.radar_size=30;custom.radar_corner=4;custom.radar_alpha=85;custom.world_size=15;custom.world_alpha=75;custom.world_corner=2
+        custom.radar_size=50;custom.radar_corner=4;custom.radar_alpha=85;custom.world_size=15;custom.world_alpha=75;custom.world_corner=2
         custom.start_preview_mode=1;custom.start_preview=true;custom.start_map_first=true;custom.start_circle_map=false
         custom.profiles=custom.profiles or {};custom.profiles.classic=custom.profiles.classic or {}
         local t=custom.profiles.classic
@@ -2414,14 +2458,14 @@ local function navigation(mod)
     extraPages.registereditems[#extraPages.registereditems+1]={context=="wildbattle" and "WILD BATTLE" or context=="trainerbattle" and "TRAINER BATTLE" or context:upper(),page}
     extraPages[page]={}
     local fight=context=="wildbattle" or context=="trainerbattle"
-    for _,key in ipairs(fight and {"up","down","left","right"} or {"up","down","left","right","a","b","select_l1","select_r1","select_l2","select_r2","x","y","l2","r2"}) do
+    for _,key in ipairs(fight and {"up","down","left","right"} or {"up","down","left","right","a","b","start","select_l1","select_r1","select_l2","select_r2","x","y","l2","r2"}) do
       local label=fight and key:upper().." (START MENU)" or registeredLabel(key)
       extraPages[page][#extraPages[page]+1]={label,"registered_"..context.."_"..key}
     end
   end
   extraPages.registereditems[#extraPages.registereditems+1]={"OVERWORLD (DEFAULT)","reg_overworld"}
   extraPages.reg_overworld={}
-  for _,key in ipairs({"up","down","left","right","a","b","select_l1","select_r1","select_l2","select_r2"}) do
+  for _,key in ipairs({"up","down","left","right","a","b","start","select_l1","select_r1","select_l2","select_r2"}) do
     -- string values in private navigation save, not integer global options.
     extraPages.reg_overworld[#extraPages.reg_overworld+1]={registeredLabel(key),"registered_"..key}
   end
@@ -2504,7 +2548,7 @@ local function navigation(mod)
   extraPages.stylepage[#extraPages.stylepage+1]={"BACK","back"}
   extraPages.radarpage={}
   addToggle(extraPages.radarpage,"RADAR HUD","radar_hud",false)
-  addNumber(extraPages.radarpage,"SIZE","radar_size",40,15,60,5)
+  addNumber(extraPages.radarpage,"SIZE","radar_size",50,15,60,5)
   addNumber(extraPages.radarpage,"OPACITY","radar_alpha",80,10,100,5)
   addNumber(extraPages.radarpage,"POSITION X","radar_x",4,0,100,1)
   addNumber(extraPages.radarpage,"POSITION Y","radar_y",100,0,100,1)
@@ -2536,8 +2580,8 @@ local function navigation(mod)
         toggles[newKey]=toggles[key]
         schema[#schema+1]={key=newKey,type="toggle",label="START "..row[1],default=toggles[key]}
       elseif defaults[key]~=nil then
-        defaults[newKey]=defaults[key]
-        schema[#schema+1]={key=newKey,type="number",label="START "..row[1],default=defaults[key],min=newRow[3],max=newRow[4],step=newRow[5]}
+        defaults[newKey]=key=="radar_size" and 40 or defaults[key]
+        schema[#schema+1]={key=newKey,type="number",label="START "..row[1],default=defaults[newKey],min=newRow[3],max=newRow[4],step=newRow[5]}
       end
     end
   end
@@ -2966,6 +3010,10 @@ local function navigation(mod)
       for _,pr in pairs(custom.profiles) do if type(pr)=="table" then pr.local_itemfinder=false;pr.local_itemfinder_first=false end end
       for _,pr in pairs(custom.startStyleProfiles) do if type(pr)=="table" then pr.start_local_itemfinder=false;pr.start_local_itemfinder_first=false end end
       custom.fix9ManualItemfinder=true;mod.save:set("navigationSettings",custom)
+    end
+    if not custom.fix11RadarFixed then
+      custom.radar_size=50;custom.radar_auto_size=false;custom.fix11RadarFixed=true
+      mod.save:set("navigationSettings",custom)
     end
     if custom.previewFix2Render2 then return end
     startProfile()
@@ -6533,33 +6581,9 @@ local function radar(mod,pref,openSettings,setPref)
   local cacheId,cacheGroups,cacheName,tick,hudWarned,cacheSave,cacheSearch
   local function radarPosition(W,H,w,h,scale,px,py,margin,box)
     box=box or {x=margin,y=margin,w=W-2*margin,h=H-2*margin}
-    local gap=safeMargin(W,H,5)
-    local L,T,R,B=box.x,box.y,box.x+box.w,box.y+box.h
-    local cap=math.min(scale,box.w/w,box.h/h)
-    -- For every fixed corner, the widget grows inward from that corner.
-    -- Keep its width within the Local Map's decorated footprint.
-    for _,b in ipairs(hudBounds) do
-      if b.kind=="local" then cap=math.min(cap,(b.right-b.left)/w) end
-    end
-    local function position(sc)
-      return L+(box.w-w*sc)*px/100,T+(box.h-h*sc)*py/100
-    end
-    local function fits(sc)
-      local x,y=position(sc);local rw,rh=w*sc,h*sc
-      if x<L-1e-6 or y<T-1e-6 or x+rw>R+1e-6 or y+rh>B+1e-6 then return false end
-      for _,b in ipairs(hudBounds) do
-        if x<b.right+gap-1e-6 and x+rw>b.left-gap+1e-6 and y<b.bottom+gap-1e-6 and y+rh>b.top-gap+1e-6 then return false end
-      end
-      return true
-    end
-    if cap<=0 then return nil,nil,0 end
-    if not fits(cap) then
-      local lo,hi=0,cap
-      for i=1,22 do local mid=(lo+hi)/2;if fits(mid) then lo=mid else hi=mid end end
-      cap=lo
-    end
-    if cap<=.001 then return nil,nil,0 end
-    local x,y=position(cap);return x,y,cap
+    return fixedRadarPosition(hudBounds,W,H,box,w,h,scale,function(sc)
+      return box.x+(box.w-w*sc)*px/100,box.y+(box.h-h*sc)*py/100
+    end)
   end
   local worldCacheId,worldCacheSave,worldCacheGroups,worldCacheName,worldCacheTick,worldCacheSearch
   local function worldRadar(game,vp,viewer)
@@ -8520,7 +8544,7 @@ return function(mod)
  mod,selected=cpProfileAttach(raw,"exploration",{
   circle_map=false,local_size=25,local_alpha=85,local_corner=3,local_x=5,local_y=5,
   world_size=15,world_alpha=75,world_corner=2,radar_hud=false,start_radar_hud=true,
-  radar_size=30,radar_alpha=85,radar_corner=4,search_enabled=true,
+  radar_size=50,radar_alpha=85,radar_corner=4,search_enabled=true,
   fog_radius=3,fog_alpha=90,fog_complete=false,show_items=false,hidden_item_count=false,
   show_trade_markers=false,show_gift_markers=false,local_trail_color=5,local_trail_length=30,
   local_trail_alpha=55,local_trail_size=80,start_preview_mode=1
@@ -8735,7 +8759,7 @@ return function(mod)
      {key="pocket_guide",label="REORDER POCKETS",text="In BAG, press UP from the first item to select its header. Hold SELECT + LEFT/RIGHT to reorder the pocket. DOWN returns to items. Profiles: ITEMS > BAG ORGANIZATION."},
      {key="finder_guide",label="ITEMFINDER",text="Use ITEMFINDER in the Bag or via its registered shortcut: GROUND > HIDDEN > OFF. Bag position no longer activates it."},
      {key="escape_guide",label="DIG / TELEPORT",text="In EXPLORATION > FIELD SHORTCUTS, choose CLASSIC, TM REQUIRED or FREE. Register either move by context. No TM or PP consumed; requires a valid return destination."},
-     {key="map_pad",label="MAP GAMEPAD",text="L1: Classic; R1: Dragon. L2 zooms out; R2 zooms in. SELECT + L1/R1/L2/R2: independent registered shortcuts. Bare L2/R2 zoom when enabled. Change speed only in the game menu."},
+     {key="map_pad",label="MAP GAMEPAD",text="L1: Classic; R1: Dragon. L2 zooms out; R2 zooms in. SELECT + START/L1/R1/L2/R2: independent registered shortcuts. Bare L2/R2 zoom when enabled. Change speed only in the game menu."},
      {key="passive_guide",label="PASSIVES / ITEM INFO",text="START menu: highlight ITEM + SELECT to view Passives. In BAG use START or Y for item details. A/SELECT closes help."}
    },missing="Requires CP Items Edition or Complete Edition."}
  end

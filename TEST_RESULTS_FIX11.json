@@ -1,0 +1,16 @@
+{
+  "version": "1.1.0-alpha.10-preview-fix.2-r42-fix.11",
+  "synthetic_assertions": 486,
+  "standalone_or_integrated": "Exploration",
+  "syntax": "pass",
+  "zip_crc": "pass",
+  "android_physical_controller": "pending",
+  "tests": [
+    "fix11/test_shortcuts.lua",
+    "fix11/test_field_radar.lua",
+    "fix9/test_escape.lua",
+    "fix9/test_itemfinder.lua",
+    "fix9/test_menu.lua",
+    "fix9/test_select_inspector.lua"
+  ]
+}
