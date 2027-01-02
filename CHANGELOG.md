@@ -1,3 +1,17 @@
+# Hotfix 6 — 1.1.0-alpha.10-preview-fix.2-r42-fix.6
+
+- Exploration: controle e atalhos em guia bilíngue, acessível antes do desbloqueio.
+- Battle: No Badge Boost (Balanced sem bônus de atributos de insígnias).
+- CP Items unchanged (Fix 5). 35/35 synthetic suites passed; Android pending.
+- [PT-BR](HOTFIX6_PT-BR.md) / [EN](HOTFIX6_EN.md)
+
+# Hotfix 5 — 1.1.0-alpha.10-preview-fix.2-r42-fix.5 (experimental)
+
+- Correções de interface, atalhos, Bag e novos passivos configuráveis nas edições correspondentes.
+- UI, contextual shortcuts, inventory fixes and configurable party support in the corresponding modules.
+- [PT-BR](HOTFIX5_PT-BR.md) / [EN](HOTFIX5_EN.md)
+- 35/35 synthetic suites passed; Android pending.
+
 # Changelog — Exploration
 
 ## 1.1.0-alpha.10-preview-fix.2-r41 (experimental)
