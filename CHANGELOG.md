@@ -1,3 +1,8 @@
+# Fix 8 Preview 1 — experimental
+
+- Contextual Bag and passives (Items), DexNav PT-BR, field item/menu shortcuts, map controls, two-way MOVESET/MOVE7, new-game avatar selection and configurable NG+ (Exploration). Complete integrates both; Battle stays at Fix 7 Preview 1.
+- See FIX8_EN.md / FIX8_PT-BR.md. Android validation pending.
+
 # Fix 7 Preview 1 — experimental
 
 - Configurable Nuzlocke, player profile, original avatar sheets, and developer NG+ preparation according to installed modules. See HOTFIX7_EN.md / HOTFIX7_PT-BR.md for scope and limitations.

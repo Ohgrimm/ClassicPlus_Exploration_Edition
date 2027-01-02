@@ -1,1 +1,1 @@
-3b169d055e2220d2b69bbb23ebab42c9aed76f91f95630dd32847609d16e3847  ClassicPlus_Exploration_Edition_v1.1.0-alpha.10-preview-fix.2-r42-fix.7-preview.1.zip
+6b34ba49a1f26dc919d192c6a1da284dc7625c6478c428ebb89589c803075457  ClassicPlus_Exploration_Edition_v1.1.0-alpha.10-preview-fix.2-r42-fix.8-preview.1.zip

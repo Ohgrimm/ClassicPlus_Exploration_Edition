@@ -1,6 +1,12 @@
+# Fix 8 Preview 1 / Prévia experimental
+
+[English](FIX8_EN.md) · [Português do Brasil](FIX8_PT-BR.md) · [Test results](TEST_RESULTS_FIX8.json)
+
+232 synthetic assertions (120 new + 112 re-run); Android validation pending. Backup first.
+
 # Classic Plus — Exploration Edition
 
-**v1.1.0-alpha.10-preview-fix.2-r42-fix.7-preview.1 · Experimental pre-release / nightly**
+**v1.1.0-alpha.10-preview-fix.2-r42-fix.8-preview.1 · Experimental pre-release / nightly**
 
 Navigation, customizable maps and discovery tools. Items and Pokémon can influence gameplay in configurable ways.
 Exact mechanics and campaign discoveries are kept in the optional spoiler

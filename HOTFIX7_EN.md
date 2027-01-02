@@ -9,7 +9,7 @@ DEXNAV > MOD SETTINGS > NUZLOCKE. OFF by default; CLASSIC, HARDCORE and CUSTOM. 
 - Ordinary wild/trainer battles only. Safari, link, demos, gifts, trades, field faints and capture paths outside item.use are not guaranteed. Not an anti-cheat system. OFF adds no restrictions. The optional lock changes challenge settings only, not the native save. Use a separate campaign to restart and avoid checkpoint/save-state use for a strict challenge.
 
 ## Player (Exploration / Complete)
-DEXNAV > MOD SETTINGS > PLAYER PROFILE. MALE/FEMALE. Suggested names: OHGRIMM, ARTHUR, RED; VIOLA, GREEN, LUNA, IRIS. KEEP NAME preserves the native custom name. APPLY NAME + confirmation is the only rename action (7 letters max). NEW GAME AVATAR and NEW GAME NAME SUGGESTION in the mod manager seed new saves; the native naming screen is unchanged.
+DEXNAV > MOD SETTINGS > PLAYER PROFILE. MALE/FEMALE. Suggested names: OHGRIMM, RED; VIOLA, GREEN, LUNA, IRIS. KEEP NAME preserves the native custom name. APPLY NAME + confirmation is the only rename action (7 letters max). NEW GAME AVATAR and NEW GAME NAME SUGGESTION in the mod manager seed new saves; the native naming screen is unchanged.
 - Original female walking/cycling/surfing sprite sheets, 16×96, six poses each, registered with the host. No official Green assets or game files are bundled. Android rendering is unverified; select MALE to recover. PLAYER ART reports asset registration, not proven on-device rendering. Native introduction, battle sprite and Trainer Card art are not separately replaced yet.
 - No third-party avatar pack is redistributed.
 
