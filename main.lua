@@ -7782,7 +7782,7 @@ local function eventInspector(mod,pref,openRelearn)
         menuColor(g,menuTheme.band);g.rectangle("fill",6,47,w-12,18)
         for j,label in ipairs({"STAT","BASE","CURRENT","DV","STAT EXP"}) do
           local nx=cols[j+1] or .98
-          menuText(g,cpLabel(label),47,w*(nx-cols[j]) - 2,18,menuTheme.text)
+          menuText(g,cpLabel(label),w*cols[j],47,w*(nx-cols[j]) - 2,18,menuTheme.text)
         end
         local st=type(mon.stats)=="table" and mon.stats or {}
         local exp=type(mon.statExp)=="table" and mon.statExp or {}

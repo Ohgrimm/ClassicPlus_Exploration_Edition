@@ -1,0 +1,1 @@
+Run from repository root: `texlua tests/fix8_preview2/test_select_inspector.lua main.lua`. In Complete, also run with `modules/exploration/main.lua`. Uses actual input/HUD code and mocked engine/graphics. Not Android validation.

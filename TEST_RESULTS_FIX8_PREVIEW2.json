@@ -1,0 +1,22 @@
+{
+  "status": "experimental hotfix; Android pending",
+  "regression_reproduced_on_preview1": true,
+  "preview1_error": "attempt to perform arithmetic on a table value (local 'h')",
+  "new_assertions_per_variant": 87,
+  "variants": {
+    "Exploration runtime": 87,
+    "Complete integrated runtime": 87,
+    "Complete Exploration source": 87
+  },
+  "new_assertion_executions": 261,
+  "previous_assertions_rerun": 232,
+  "total_assertion_executions": 493,
+  "distinct_test_assertions": 319,
+  "languages": [
+    "en",
+    "pt"
+  ],
+  "runtime_syntax": "pass (all three)",
+  "android_tested": false,
+  "prior_historical_battle_fixture_failure": "unchanged; not counted"
+}

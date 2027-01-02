@@ -1,3 +1,7 @@
+# Fix 8 Preview 2 — SELECT hotfix
+
+- Restore the missing stats header coordinate; verify actual HUD rendering and SELECT navigation in both languages. All other behavior unchanged. Android validation pending.
+
 # Fix 8 Preview 1 — experimental
 
 - Contextual Bag and passives (Items), DexNav PT-BR, field item/menu shortcuts, map controls, two-way MOVESET/MOVE7, new-game avatar selection and configurable NG+ (Exploration). Complete integrates both; Battle stays at Fix 7 Preview 1.
