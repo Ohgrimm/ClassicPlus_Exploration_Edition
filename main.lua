@@ -1,3 +1,95 @@
+-- Profile switch is launcher/restart-only. Preference namespaces are separate;
+-- reward flags, native items, records, league counters and other progression are shared.
+local function cpProfileAttach(raw,edition,defaults,preferenceKeys)
+ local row={key="edition_profile",label="PROFILE (RESTART)",type="choice",default="ohgrimm",choices={{"ORIGINAL","original"},{"OHGRIMM","ohgrimm"},{"VIOLA","viola"}}}
+ local native=raw.options or {}
+ if type(native.define)=="function" then pcall(function()native:define({row})end) end
+ local ok,selected=pcall(function()return native:get(row.key)end)
+ if not ok or (selected~="original" and selected~="viola" and selected~="ohgrimm") then selected="ohgrimm" end
+ local function clone(t) local a={} for k,v in pairs(t or {})do a[k]=v end return a end
+ local prefix=selected=="viola" and "viola_" or ""
+ local actualDefaults={}
+ local opts={}
+ function opts:define(rows)
+  local out={row}
+  for _,r in ipairs(rows or {}) do
+   local x=clone(r);x.key=prefix..r.key
+   if selected=="viola" and defaults[r.key]~=nil then x.default=defaults[r.key] end
+   if r.visible_if and r.visible_if.key then x.visible_if=clone(r.visible_if);x.visible_if.key=prefix..r.visible_if.key end
+   actualDefaults[r.key]=x.default
+   out[#out+1]=x
+  end
+  if type(native.define)=="function" then return native:define(out) end
+ end
+ function opts:get(k)
+  if k==row.key then return selected end
+  local v
+  if type(native.get)=="function" then v=native:get(prefix..k) end
+  if v==nil and selected=="viola" then return actualDefaults[k] end
+  return v
+ end
+ if type(native.set)=="function" then function opts:set(k,v)if k==row.key then return native:set(k,v) end return native:set(prefix..k,v)end end
+ local save=raw.save
+ if selected=="viola" and save then
+  local original=save
+  save={
+   get=function(_,k,d)return original:get(preferenceKeys[k] and "viola."..k or k,d)end,
+   set=function(_,k,v)return original:set(preferenceKeys[k] and "viola."..k or k,v)end,
+  }
+ end
+ local mod=setmetatable({options=opts,save=save,cpEditionProfile=selected},{__index=raw})
+ if raw.exports then raw.exports.editionProfile=function()return selected end end
+ if selected=="original" then
+  -- Original suppresses the module entirely. Keep custom IDs available as inert
+  -- placeholders so a preexisting campaign can retain them.
+  opts:define({})
+  if edition=="items" and raw.content and raw.content.items and raw.content.item_effects then
+   local registry=raw.content.items
+   local effect="CP_ORIGINAL_RESERVED"
+   raw.content.item_effects:register(effect,{field=true,battle=false,needsTarget=false,use=function()return "failed",{"CP item: switch profile to use."}end})
+   for _,r in ipairs({{"LINK_CORD","LINK CORD"},{"BOTTLE_CAP","BOTTLE CAP"},{"GOLD_BOTTLE_CAP","GOLD B.CAP"}}) do
+    if not registry:get(r[1]) then registry:register(r[1],{id=r[1],name=r[2],price=0,effect=effect,needsTarget=false,tossable=false}) end
+   end
+  end
+  -- Explicit, irreversible conversion via launcher, only when requested.
+  if edition=="items" then
+   opts:define({{key="original_convert",label="CONVERT CP ITEMS (PERMANENT)",type="choice",default="off",choices={{"KEEP","off"},{"CONVERT","on"}}}})
+   local seen=setmetatable({},{__mode="k"})
+   local conversion={LINK_CORD={"RARE_CANDY",2},BOTTLE_CAP={"PP_UP",1},GOLD_BOTTLE_CAP={"RARE_CANDY",5}}
+   local function convert(g)
+    local s=g and g.save;if not s or seen[s] or opts:get("original_convert")~="on" then return end
+    seen[s]=true
+    local ok,Bag=pcall(require,"src.inventory.Bag");if not ok or not Bag then return end
+    -- One source unit per operation; never remove it before receiving compensation.
+    -- If native storage is full, keep the source untouched and retry on later reload.
+    for _,spec in ipairs({{s.inventory,Bag.add,Bag.remove},{s.pcItems,Bag.pcAdd,Bag.pcRemove}}) do
+     local inventory,add,remove=spec[1],spec[2],spec[3]
+     if type(inventory)=="table" and type(add)=="function" and type(remove)=="function" then
+      for _,src in ipairs({"LINK_CORD","BOTTLE_CAP","GOLD_BOTTLE_CAP"}) do
+       local r=conversion[src];local n=math.min(9999,math.floor(tonumber(inventory[src]) or 0))
+       if g.data and g.data.items and g.data.items[r[1]] then
+        for _=1,n do
+         local before=tonumber(inventory[src]) or 0;local dst=tonumber(inventory[r[1]]) or 0
+         local added,res=pcall(add,s,r[1],r[2],g.data)
+         if not added or (tonumber(inventory[r[1]]) or 0)~=dst+r[2] then break end
+         local removed=pcall(remove,s,src,1,g.data)
+         if not removed or (tonumber(inventory[src]) or 0)~=before-1 then
+          pcall(remove,s,r[1],r[2],g.data);break
+         end
+        end
+       end
+      end
+     end
+    end
+   end
+   if raw.events and raw.events.on then raw.events:on("game.ready",function(ev)convert(ev and ev.game)end) end
+   if raw.hooks and raw.hooks.wrap then raw.hooks:wrap("input.step",function(next,g,dt)convert(g);return next(g,dt)end)end
+  end
+ end
+ return mod,selected
+end
+
+local cpViola=false
 local hudBounds={}
 local startRadarSlot=nil
 local radarMarginDefault=5
@@ -113,8 +205,10 @@ local function bagHas(game,id)
   local n=type(inv)=="table" and inv[id]
   return n==true or (type(n)=="number" and n>0)
 end
--- R23: shared physical bag slot rule (1-3). Work only on copies.
+-- R23: shared physical bag slot rule (1-6). Work only on copies.
 local function passiveBagSlots(game)
+  local b=game and game.cpEditionBridgeV1 and game.cpEditionBridgeV1.items
+  if b and b.activeSlots then local ok,r=pcall(b.activeSlots,game);if ok and type(r)=="table" then return r end end
   local save=game and game.save
   if not save then return {} end
   local order,stacks,out,inventory={},{},{},{}
@@ -135,7 +229,7 @@ local function passiveBagSlots(game)
     local d=game.data and game.data.items and game.data.items[id]
     if type(id)=="string" and bagHas(game,id) and not id:find("BADGE",1,true)
       and not (d and (d.badge or d.kind=="badge")) then
-      out[#out+1]=id;if #out==3 then break end
+      out[#out+1]=id;if #out==6 then break end
     end
   end
   return out
@@ -145,12 +239,10 @@ local function bagPassiveHas(game,id)
   for _,entry in ipairs(passiveBagSlots(game)) do if entry==id then return true end end
   return false
 end
--- R28: ownership and an active manual/automatic Itemfinder setting are
--- both required for ground-item positions, in either Local Map style.
+-- Fix 9: Itemfinder is activated by native item use only.
+-- Legacy automatic settings and Bag position must never enable tracking.
 local function mapItemfinderActive(game,manual,automatic)
-  if not bagHas(game,"ITEMFINDER") then return false,false end
-  local auto=not not (automatic and bagPassiveHas(game,"ITEMFINDER"))
-  return not not (manual or auto),auto
+  return bagHas(game,"ITEMFINDER") and manual==true,false
 end
 -- R29: AUTO respects the existing style defaults. Ground and Hidden
 -- are mutually exclusive and neither exposes positions while inactive.
@@ -160,11 +252,10 @@ local function mapItemfinderView(active,dragon,choice)
   if choice==2 then return "hidden" end
   return dragon and "hidden" or "ground"
 end
--- R30: the native Bag action selects a view directly. Automatic activation
--- cannot be switched OFF by use; manual activation cycles through OFF.
+-- Native Bag action cycles ground -> hidden -> off.
 local function nextItemfinderView(current,automatic)
   if current=="ground" then return "hidden" end
-  if current=="hidden" and not automatic then return "off" end
+  if current=="hidden" then return "off" end
   return "ground"
 end
 -- R19: reserve the actual native D-pad rectangle when its geometry is exposed.
@@ -222,6 +313,457 @@ local menuTheme={
   body={.96,.97,.88}, ink={.12,.18,.13}, selected={.75,.85,.65}, secondary={.83,.88,.78}
 }
 local function menuColor(g,c,a) g.setColor(c[1],c[2],c[3],a or 1) end
+-- PT-BR presentation only; keep native IDs, names, settings keys and values.
+-- No translation of native ROM dialogue or externally supplied item/species names.
+local CPPT={}
+do
+ local entries=[=[
+MOD SETTINGS=CONFIG. DO MOD
+EXPLORATION EDITION=EDICAO EXPLORACAO
+ITEMS EDITION=EDICAO ITENS
+BATTLE EDITION=EDICAO BATALHA
+PLAYER PROFILE=PERFIL DO JOGADOR
+PLAYER AVATAR=PERSONAGEM
+PLAYER ART=GRAFICOS DO JOGADOR
+SUGGESTED NAME=NOME SUGERIDO
+APPLY NAME=APLICAR NOME
+KEEP NAME=MANTER NOME
+KEEP=MANTER
+MALE=MASCULINO
+FEMALE=FEMININO
+NATIVE=NATIVO
+NEED PACK=PRECISA DE PACOTE
+PARTIAL=PARCIAL
+FULL=COMPLETO
+NEW GAME PLUS=NOVO JOGO +
+NEW GAME=NOVO JOGO
+NEW GAME AVATAR=PERSONAGEM DO NOVO JOGO
+NEW GAME NAME SUGGESTION=NOME DO NOVO JOGO
+NG+ ACCESS=ACESSO AO NJ+
+STANDARD=PADRAO
+DEVELOPER=DESENVOLVEDOR
+LOCKED=BLOQUEADO
+UNLOCKED=DESBLOQUEADO
+READY=PRONTO
+ARMED=PREPARADO
+MONEY=DINHEIRO
+COINS=MOEDAS
+MAX=MAXIMO
+KEEP PARTY=MANTER EQUIPE
+KEEP PC POKEMON=MANTER POKEMON DO PC
+FREE ONE POKEMON SLOT=LIBERE UM SLOT DE POKEMON
+KEEP BAG ITEMS=MANTER ITENS DA MOCHILA
+KEEP KEY ITEMS=MANTER ITENS CHAVE
+KEEP PC ITEMS=MANTER ITENS DO PC
+KEEP BADGES=MANTER INSIGNIAS
+KEEP POKEDEX=MANTER POKEDEX
+KEEP TRAINER ID=MANTER ID DO TREINADOR
+KEEP MONEY=MANTER DINHEIRO
+KEEP COINS=MANTER MOEDAS
+KEEP MAP SETTINGS=MANTER CONFIG. DO MAPA
+KEEP PLAYER PROFILE=MANTER PERFIL DO JOGADOR
+PREPARE NEW GAME=PREPARAR NOVO JOGO
+CANCEL PREPARATION=CANCELAR PREPARACAO
+POKE RADAR=POKE RADAR
+TOWN MAP=MAPA MUNDI
+POKEMON STORAGE=DEPOSITO DE POKEMON
+ITEM STORAGE=DEPOSITO DE ITENS
+ITEM CHECKLIST=LISTA DE ITENS
+MAP LEGEND=LEGENDA DO MAPA
+MAP %=MAPA %
+C ITEMS=C ITENS
+T TRAINERS=T TREINADORES
+? HIDDEN=? OCULTOS
+E EVENTS=E EVENTOS
+AREA BANNER=FAIXA DA AREA
+ON=LIGADO
+OFF=DESLIGADO
+on=LIGADO
+off=DESLIGADO
+true=SIM
+false=NAO
+YES=SIM
+NO=NAO
+NONE=NENHUM
+INHERIT=HERDAR
+ENGLISH=INGLES
+LANGUAGE=IDIOMA
+BAG ORGANIZATION=ORGANIZAR MOCHILA
+CONTEXT PROFILES=PERFIS POR CONTEXTO
+CONTEXTUAL PASSIVES=PASSIVOS CONTEXTUAIS
+ACTIVE CONTEXT=CONTEXTO ATIVO
+EDIT PROFILE=EDITAR PERFIL
+INHERIT OVERWORLD=HERDAR MAPA EXTERNO
+PROFILE PASSIVES=PASSIVOS DO PERFIL
+OVERWORLD=MAPA EXTERNO
+OVERWORLD (DEFAULT)=MAPA EXTERNO (PADRAO)
+CAVE=CAVERNA
+WATER=AGUA
+FOREST=FLORESTA
+DUNGEON=MASMORRA
+TRAINER BATTLE=BATALHA DE TREINADOR
+WILD BATTLE=BATALHA SELVAGEM
+TRAINER=TREINADOR
+WILD=SELVAGEM
+POCKET=BOLSO
+ALL POCKETS=TODOS OS BOLSOS
+SORT POCKET=ESCOLHER BOLSO
+SORT BY=ORDENAR POR
+SORT DIRECTION=ORDEM
+APPLY SORT=APLICAR ORDEM
+APPLY SORT?=APLICAR ORDEM?
+VIRTUAL BAG ORDER ONLY=APENAS ORDEM VIRTUAL DA MOCHILA
+ITEM QUANTITIES NEVER CHANGE=QUANTIDADES NAO SAO ALTERADAS
+PROTECT FIRST 6=PROTEGER 6 PRIMEIROS
+PASSIVE SLOT=SLOT PASSIVO
+MANUAL=MANUAL
+BATTLE=BATALHA
+CAPTURE=CAPTURA
+EXPLORATION=EXPLORACAO
+PRICE=PRECO
+EFFICIENCY=EFICIENCIA
+MOST USED=MAIS USADOS
+ALPHABETICAL=ALFABETICA
+QUANTITY=QUANTIDADE
+ASCENDING=CRESCENTE
+DESCENDING=DECRESCENTE
+MISC=OUTROS
+MEDICINE=MEDICINA
+POKE BALLS=POKE BOLAS
+KEY ITEMS=ITENS CHAVE
+PASSIVES=PASSIVOS
+MAP SETTINGS=CONFIG. DO MAPA
+ALL MAP SETTINGS=TODAS CONFIG. DO MAPA
+LOCAL MAP=MAPA LOCAL
+WORLD MAP=MAPA MUNDI
+OVERWORLD MINI MAPS=MINIMAPAS EXTERNOS
+START MENU MAP=MAPA DO MENU START
+START MENU=MENU START
+LOCAL MAP SETTINGS=CONFIG. MAPA LOCAL
+WORLD MAP SETTINGS=CONFIG. MAPA MUNDI
+MAP SYMBOLS GUIDE=GUIA DE SIMBOLOS
+MAP MARKERS=MARCADORES DO MAPA
+OBSTACLE MARKERS=MARCADORES DE OBSTACULOS
+BUILDING MARKERS=MARCADORES DE PREDIOS
+QUICK SETTINGS=CONFIG. RAPIDAS
+CUSTOMIZE MENU=PERSONALIZAR MENU
+CUSTOMIZE=PERSONALIZAR
+RESTORE DEFAULTS=RESTAURAR PADRAO
+RESTORE MENU ORDER=RESTAURAR ORDEM DO MENU
+ADVANCED SETTINGS=CONFIG. AVANCADAS
+ADVANCED / SPOILER HELP=AJUDA AVANCADA / SPOILERS
+ADVANCED=AVANCADO
+NO SPOILERS=SEM SPOILERS
+BUILDINGS=PREDIOS
+OBSTACLES=OBSTACULOS
+MARKER STYLES=ESTILOS DOS MARCADORES
+LOCAL OBJECTS=OBJETOS LOCAIS
+AREA NAMES=NOMES DE AREAS
+NAME APPEARANCE=APARENCIA DOS NOMES
+FIELD SHORTCUTS=ATALHOS DE CAMPO
+REGISTERED ITEMS=ITENS REGISTRADOS
+REGISTERED SHORTCUTS=ATALHOS REGISTRADOS
+PARTY=EQUIPE
+BAG=MOCHILA
+FIELD HMs=HMs DE CAMPO
+NO FIELD ACTIONS=SEM HMs DISPONIVEIS
+RADAR CONFIG=CONFIG. DO RADAR
+RADAR SETTINGS=CONFIG. DO RADAR
+CATEGORY ORDER=ORDEM DE CATEGORIAS
+DISPLAY MODE=MODO DE EXIBICAO
+MAP STYLE=ESTILO DO MAPA
+SWAP POSITION=TROCAR POSICAO
+SWAP MAPS=TROCAR MAPAS
+CENTER PLAYER=CENTRALIZAR JOGADOR
+ZOOM MODE=MODO DE ZOOM
+OUTDOOR TILES=TILES EXTERNOS
+INDOOR TILES=TILES INTERNOS
+OUTDOOR VIEW TILES=TILES EXTERNOS VISIVEIS
+INDOOR VIEW TILES=TILES INTERNOS VISIVEIS
+MAP SCALE=ESCALA DO MAPA
+MAP SIZE=TAMANHO DO MAPA
+MAP ZOOM=ZOOM DO MAPA
+MAP ARTWORK=ARTE DO MAPA
+AUTO SIZE=TAMANHO AUTOMATICO
+FIXED SIZE=TAMANHO FIXO
+FIXED MAP SIZE=TAMANHO FIXO DO MAPA
+AUTO PALETTE=PALETA AUTOMATICA
+HIGH DETAIL=ALTO DETALHE
+FOG OF WAR=NEVOA DE EXPLORACAO
+FOG SETTINGS=CONFIG. DA NEVOA
+TRAIL=TRILHA
+LABELS=LEGENDAS
+LABEL SETTINGS=CONFIG. DAS LEGENDAS
+SHOW LABEL=MOSTRAR LEGENDA
+TOP LABEL=LEGENDA SUPERIOR
+BOTTOM LABEL=LEGENDA INFERIOR
+LOWER LABEL=LEGENDA INFERIOR
+FONT SCALE=ESCALA DA FONTE
+LABEL WIDTH=LARGURA DA LEGENDA
+TEXT OPACITY=OPACIDADE DO TEXTO
+BACKGROUND=FUNDO
+WORLD COLOR=COR DO MAPA MUNDI
+WORLD ICONS=ICONES DO MAPA MUNDI
+WORLD PLAYER=JOGADOR NO MAPA MUNDI
+LOCAL PLAYER=JOGADOR NO MAPA LOCAL
+ROUNDED CORNERS=CANTOS ARREDONDADOS
+ROUNDED LABEL=LEGENDA ARREDONDADA
+CORNER RADIUS=RAIO DO CANTO
+FRAME MODE=MODO DA MOLDURA
+FULL RING=ANEL COMPLETO
+FULL SQUARE=QUADRADO COMPLETO
+EXTERNAL FRAME=MOLDURA EXTERNA
+FRAME GAP=ESPACO DA MOLDURA
+FRAME THICKNESS=ESPESSURA DA MOLDURA
+FRAME OPACITY=OPACIDADE DA MOLDURA
+ARC LABEL=LEGENDA DO ARCO
+ARC=ARCO
+FRAME=MOLDURA
+SAFE MARGIN=MARGEM SEGURA
+MENU SIZE=TAMANHO DO MENU
+GLOBAL BORDERS=BORDAS GERAIS
+LINK ALL BORDERS=VINCULAR TODAS BORDAS
+LINK GAP=VINCULAR ESPACAMENTO
+POSITION PRESET=POSICAO PREDEFINIDA
+POSITION X=POSICAO X
+POSITION Y=POSICAO Y
+OFFSET X=DESLOCAMENTO X
+ARROW OPACITY=OPACIDADE DA SETA
+ARROW SIZE=TAMANHO DA SETA
+BAR GAP=ESPACO ENTRE BARRAS
+BAR HEIGHT=ALTURA DA BARRA
+THICKNESS / SIZE=ESPESSURA / TAMANHO
+ATTACH TO LOCAL=ANEXAR AO MAPA LOCAL
+WORLD ATTACH=ANEXAR MAPA MUNDI
+GROUND ITEMS=ITENS VISIVEIS
+HIDDEN ITEM COUNT=CONTAGEM DE ITENS OCULTOS
+TALL GRASS=GRAMA ALTA
+ENTRANCES=ENTRADAS
+OTHER ENTRANCES=OUTRAS ENTRADAS
+PENDING EVENT DOORS=PORTAS DE EVENTOS PENDENTES
+ELEVATORS=ELEVADORES
+CUT TREES=ARVORES DE CUT
+STRENGTH BOULDERS=PEDRAS DE STRENGTH
+HOLES=BURACOS
+STAIRS=ESCADAS
+TRAINERS=TREINADORES
+DEFEATED TRAINERS=TREINADORES DERROTADOS
+GIFT NPCS=NPCS DE PRESENTES
+EVENT NPCS=NPCS DE EVENTOS
+TRADE MARKERS=MARCADORES DE TROCAS
+HEALING SERVICES=SERVICOS DE CURA
+SHOPS / DEVICES=LOJAS / DISPOSITIVOS
+GYMS=GINASIOS
+RIVAL=RIVAL
+MAP CONNECTIONS=CONEXOES DO MAPA
+PLAYER DIRECTION=DIRECAO DO JOGADOR
+EXPLORATION %=EXPLORACAO %
+COUNTS: CURRENT AREA=CONTAGEM: AREA ATUAL
+CLEAR AREA WAYPOINTS=LIMPAR MARCADORES DA AREA
+MARK / UNMARK HERE=MARCAR / DESMARCAR AQUI
+ALL SETTINGS=TODAS CONFIGURACOES
+PRESET: CLASSIC=PREDEFINIDO: CLASSIC
+PRESET: EXPLORER=PREDEFINIDO: EXPLORADOR
+PRESET: NAVIGATOR=PREDEFINIDO: NAVEGADOR
+L2 / R2 MAP ZOOM=ZOOM DO MAPA L2 / R2
+SELECT + L / R MAP STYLE=ESTILO DO MAPA SELECT + L / R
+BACK=VOLTAR
+B: RETURN TO SETTINGS=B: VOLTAR AS CONFIG.
+EXIT=SAIR
+CANCEL=CANCELAR
+CONFIRM=CONFIRMAR
+ADAPTIVE=ADAPTATIVO
+AUTO=AUTOMATICO
+FIXED=FIXO
+FULL SCREEN=TELA CHEIA
+HORIZONTAL=HORIZONTAL
+VERTICAL=VERTICAL
+TOP LEFT=SUPERIOR ESQUERDO
+TOP RIGHT=SUPERIOR DIREITO
+BOTTOM LEFT=INFERIOR ESQUERDO
+BOTTOM RIGHT=INFERIOR DIREITO
+TOP=SUPERIOR
+BOTTOM=INFERIOR
+CENTER=CENTRO
+LEFT=ESQUERDA
+RIGHT=DIREITA
+UP=CIMA
+DOWN=BAIXO
+ABOVE=ACIMA
+BELOW=ABAIXO
+OPACITY=OPACIDADE
+SIZE=TAMANHO
+DOTS=PONTOS
+FOOTSTEPS=PEGADAS
+YELLOW=AMARELO
+RED=VERMELHO
+GREEN=VERDE
+BLUE=AZUL
+WHITE=BRANCO
+PURPLE=ROXO
+GROUND=VISIVEIS
+HIDDEN=OCULTOS
+ORIGINAL=ORIGINAL
+LEGACY=LEGADO
+SOFT=SUAVE
+VIVID=VIVO
+PLACES=LOCAIS
+ALL=TODOS
+CURRENT=ATUAL
+CLEAN=LIMPO
+BOXED=EM CAIXA
+OUTLINED=CONTORNO
+DYNAMIC=DINAMICO
+DARK=ESCURO
+LIT=ILUMINADO
+MAP GAMEPAD=ATALHOS DO MAPA
+BAG ENCOUNTER EFFECTS=EFEITOS DE ENCONTRO DA MOCHILA
+BALL FACTOR BONUS=BONUS DE POKE BOLAS
+BICYCLE SPEED=VELOCIDADE DA BICICLETA
+COIN CASE PAYOUT=PAGAMENTO COIN CASE
+CUSTOM ITEMS / GIFTS (RESTART)=ITENS / PRESENTES CP (REINICIAR)
+CUSTOM MARTS (RESTART)=LOJAS CP (REINICIAR)
+CUSTOM PRICES (RESTART)=PRECOS CP (REINICIAR)
+DARK CAVES (RESTART)=CAVERNAS ESCURAS (REINICIAR)
+HIDDEN GAME CORNER COINS (RESTART)=MOEDAS OCULTAS DO CASINO (REINICIAR)
+EXP.ALL FULL SHARE=EXP.ALL COMPARTILHAR XP
+PARTY 4-6 CHANSEY HEAL=EQUIPE 4-6 CHANSEY CURA
+PARTY 4-6 ESCAPE BLOCK=EQUIPE 4-6 BLOQUEAR FUGA
+PARTY 4-6 GHOST REPEL=EQUIPE 4-6 REPELIR FANTASMAS
+PARTY 4-6 WILD SLEEP=EQUIPE 4-6 SONO SELVAGEM
+POKE DOLL CATCH BOOST=POKE DOLL BONUS DE CAPTURA
+POKE FLUTE AUTO WAKE=POKE FLUTE DESPERTAR AUTOMATICO
+PROFILE (RESTART)=PERFIL (REINICIAR)
+REPEL AUTO REUSE=REPELENTE REUSO AUTOMATICO
+ROD BITE BONUS=BONUS DE PESCA
+ROPE ESCAPE BLOCK=CORDA BLOQUEIA FUGA
+RUNNING SHOES=TENIS DE CORRIDA
+RUNNING SHOES MODE=MODO DO TENIS DE CORRIDA
+SURF SPEED=VELOCIDADE DO SURF
+TRAINER WIN HEAL=CURA APOS VENCER TREINADOR
+BATTLE XP BAR=BARRA DE XP EM BATALHA
+CAP LEVEL=LIMITE DE NIVEL
+CAUGHT MARKER=MARCADOR DE CAPTURA
+CURRENT AREA=AREA ATUAL
+CUSTOM AI=IA PERSONALIZADA
+CUSTOM BADGES=INSIGNIAS PERSONALIZADAS
+CUSTOM FOE PP=PP DO OPONENTE CP
+CUSTOM ITEMS=ITENS PERSONALIZADOS
+CUSTOM REMATCH=REVANCHE PERSONALIZADA
+CUSTOM STYLE=ESTILO PERSONALIZADO
+CUSTOM TRAINING=TREINO PERSONALIZADO
+DIAGNOSTICS=DIAGNOSTICOS
+FULL HEAL ON CAPTURE=CURA TOTAL AO CAPTURAR
+MEMORIAL=MEMORIAL
+NUZLOCKE (NEW GAME)=NUZLOCKE (NOVO JOGO)
+NUZLOCKE MODE=MODO NUZLOCKE
+REMATCH COOLDOWN=INTERVALO DE REVANCHE
+RULESET=REGRAS
+RUN STATUS=STATUS DO DESAFIO
+VIOLATIONS=VIOLACOES
+XP ON CAPTURE=XP AO CAPTURAR
+BALANCED=EQUILIBRADO
+COMPETITIVE=COMPETITIVO
+NO BADGE BOOST=SEM BONUS DE INSIGNIAS
+CONTROLS / SHORTCUTS=AJUDA E ATALHOS
+BACKUP MADE?=BACKUP FEITO?
+A: I HAVE BACKUP   B: CANCEL=A: TENHO BACKUP   B: CANCELAR
+PREPARES NEXT NATIVE NEW GAME=PREPARA O PROXIMO NOVO JOGO
+CURRENT SAVE MAY BE OVERWRITTEN=O SAVE ATUAL PODE SER SOBRESCRITO
+BACK UP OUTSIDE THE APP FIRST=FACA BACKUP FORA DO APP PRIMEIRO
+APPLY PLAYER NAME?=APLICAR NOME DO JOGADOR?
+A/B/SELECT: CLOSE=A/B/SELECT: FECHAR
+A / B / SELECT: CLOSE=A / B / SELECT: FECHAR
+A: OPEN  B: BACK  SELECT: INFO=A: ABRIR  B: VOLTAR  SELECT: INFO
+LEFT/RIGHT/A: CHANGE  SELECT: HELP  B: BACK=ESQ/DIR/A: ALTERAR  SELECT: AJUDA  B: VOLTAR
+D-PAD: ADJUST  A: OPEN  B: BACK  SELECT: HELP=D-PAD: AJUSTAR  A: ABRIR  B: VOLTAR  SELECT: AJUDA
+CURRENT MOVES | UP / DOWN: DETAILS=GOLPES ATUAIS | CIMA / BAIXO: DETALHES
+LEFT/RIGHT: MOVE7  A: LEARN  SEL: NAME  B: BACK=ESQ/DIR: MOVE7  A: APRENDER  SEL: NOME  B: VOLTAR
+LEFT/RIGHT: MOVESET  A: OPEN  B: BACK=ESQ/DIR: MOVESET  A: ABRIR  B: VOLTAR
+UP/DOWN: SELECT   A: OPEN   B: BACK=CIMA/BAIXO: ESCOLHER   A: ABRIR   B: VOLTAR
+FORGET A MOVE=ESQUECER GOLPE
+SELECT A KNOWN MOVE TO INSPECT=ESCOLHA UM GOLPE PARA VER
+MOVE DATA UNAVAILABLE=DADOS DO GOLPE INDISPONIVEIS
+SELECT A MOVE=SELECIONE GOLPE
+EMPTY SLOT=SLOT VAZIO
+NICKNAME | 10 CHARACTERS=APELIDO | 10 CARACTERES
+FORGET - CHOOSE MOVE=ESQUECER - ESCOLHA GOLPE
+OTHER MOVES AND PP ARE UNCHANGED=OUTROS GOLPES E PP SEM MUDANCAS
+A: CONFIRM   B: CANCEL=A: CONFIRMAR   B: CANCELAR
+A / B: BACK=A / B: VOLTAR
+A: KEY   START: SAVE   B: CANCEL=A: TECLA   START: SALVAR   B: CANCELAR
+HMs WITHOUT TEACHING=HMs SEM ENSINAR
+DIG MODE=MODO DIG
+TELEPORT MODE=MODO TELEPORT
+TM REQUIRED=EXIGE TM
+FREE=LIVRE
+ADVANCED / SPOILERS=AVANCADO / SPOILERS
+PERMANENT CUT TREES=ARVORES CUT PERMANENTES
+A: FIELD HMs=A: HMs DE CAMPO
+MAP SETTINGS - FIX 8=CONFIG. DO MAPA - FIX 8
+SELECT: PASSIVES=SELECT: PASSIVOS
+SELECT: POKE RADAR=SELECT: POKE RADAR
+NO KNOWN ENCOUNTER SPOTS=SEM LOCAIS DE ENCONTRO CONHECIDOS
+NO WILD SURF ENCOUNTERS=SEM ENCONTROS SELVAGENS NO SURF
+SURF AVAILABLE - NO WILD ENCOUNTERS HERE=SURF DISPONIVEL - SEM ENCONTROS AQUI
+CHECK FISHING SPOTS IN THE AREA SUMMARY.=VEJA OS LOCAIS DE PESCA NO RESUMO DA AREA.
+LOCKED=BLOQUEADO
+BASE > EFFECTIVE=BASE > EFETIVA
+BLOCKED=BLOQUEADO
+STAT=ATRIBUTO
+BASE=BASE
+STAT EXP YIELD=RENDIMENTO DE STAT EXP
+GEN I: YIELD BEFORE EXP SPLIT / MODIFIERS=GEN I: RENDIMENTO ANTES DOS MODIFICADORES
+DEFEAT THIS SPECIES TO REVEAL ITS STAT EXP YIELD=DERROTE A ESPECIE PARA REVELAR O STAT EXP
+READ ONLY | [SPECIES] = INHERITED=SOMENTE LEITURA | [ESPECIE] = HERDADO
+NO DATA PROVIDED BY THE GAME=SEM DADOS FORNECIDOS PELO JOGO
+ITEM USE REQUIRES NATIVE BAG CONFIRMATION.=O USO DO ITEM EXIGE CONFIRMACAO NA MOCHILA.
+BASE STATS / DVs (GEN I: 0-15)=ATRIBUTOS BASE / DVs (GEN I: 0-15)
+POKE BALLS IN BAG=POKE BOLAS NA MOCHILA
+DVs NOT EXPOSED BY THIS PORT API=DVs NAO DISPONIVEIS POR ESTA API
+SELECT: SPECIES DATA=SELECT: DADOS DA ESPECIE
+KEEP AT LEAST ONE MOVE=MANTENHA AO MENOS UM GOLPE
+REPLACEMENT WILL NOT RESTORE PP=TROCA NAO RESTAURA PP
+DELETE MOVE?=APAGAR GOLPE?
+USE EMPTY SLOT?=USAR SLOT VAZIO?
+CHANGE SAVED=ALTERACAO SALVA
+MOVE NOT COMPLETED=GOLPE NAO ALTERADO
+SAVE IN GAME TO KEEP YOUR PROGRESS=SALVE NO JOGO PARA MANTER O PROGRESSO
+RETURN TO TITLE?=VOLTAR AO TITULO?
+ALL UNSAVED PROGRESS WILL BE LOST.=TODO PROGRESSO NAO SALVO SERA PERDIDO.
+YOUR LAST SAVE IS NOT DELETED.=SEU ULTIMO SAVE NAO SERA APAGADO.
+SAVE BEFORE THE ENCOUNTER.=SALVE ANTES DO ENCONTRO.
+REAL DVs=DVs REAIS
+DVs NOT AVAILABLE=DVs INDISPONIVEIS
+DVs NOT ROLLED YET=DVs AINDA NAO SORTEADOS
+CURRENT: MAX HP / ACTUAL STATS   |   STAT EXP: 0-65535=ATUAL: HP MAX / ATRIBUTOS REAIS | STAT EXP: 0-65535
+ATTACK=ATAQUE
+DEFENSE=DEFESA
+SPEED=VELOCIDADE
+SPECIAL=ESPECIAL
+CURRENT=ATUAL
+NATIVE PARTY DATA=DADOS NATIVOS DA EQUIPE
+NATIVE GIFT / CAPTURE DATA=DADOS NATIVOS DE PRESENTE / CAPTURA
+ACCEPT TO ROLL REAL DVs=ACEITE PARA SORTEAR DVs REAIS
++ DONE / - LEFT=+ FEITO / - FALTA
+A: CONFIRM RESET   B: CANCEL=A: CONFIRMAR RESET   B: CANCELAR
+A: MOVE7   SELECT: NICKNAME   B: BACK=A: MOVE7   SELECT: APELIDO   B: VOLTAR
+START: RESET   B: BACK=START: RESET   B: VOLTAR
+B: BACK   RESET UNAVAILABLE=B: VOLTAR   RESET INDISPONIVEL
+]=]
+ for line in entries:gmatch("[^\n]+") do local a,b=line:match("^(.-)=(.*)$");if a then CPPT[a]=b end end
+end
+local cpPortuguese=true
+local function cpExact(s) return cpPortuguese and CPPT[s] or s end
+local function cpLabel(s)
+ if not cpPortuguese or type(s)~="string" then return s end
+ if CPPT[s] then return CPPT[s] end
+ -- Composed settings titles/labels; longest whole-phrase matches first.
+ local map={MAP="MAPA",MENU="MENU",LOCAL="LOCAL",WORLD="MUNDI",PLAYER="JOGADOR",NAME="NOME",NAMES="NOMES",LABEL="LEGENDA",LABELS="LEGENDAS",MARKER="MARCADOR",MARKERS="MARCADORES",POSITION="POSICAO",SIZE="TAMANHO",STYLE="ESTILO",COLOR="COR",ORDER="ORDEM",OPACITY="OPACIDADE",SHOW="MOSTRAR",HIDE="OCULTAR",BORDER="BORDA",BORDERS="BORDAS",GAP="ESPACO",RADIUS="RAIO",SCALE="ESCALA",WIDTH="LARGURA",HEIGHT="ALTURA",THICKNESS="ESPESSURA",ARROW="SETA",DIRECTION="DIRECAO",TRAIL="TRILHA",LENGTH="COMPRIMENTO",FRAME="MOLDURA",AUTO="AUTOMATICO",MODE="MODO",SETTINGS="CONFIG.",ADVANCED="AVANCADO",FOG="NEVOA",DARK="ESCURO",FLASH="FLASH",ITEM="ITEM",ITEMS="ITENS",HIDDEN="OCULTO",GROUND="VISIVEL",POCKET="BOLSO",SLOT="SLOT",PASSIVE="PASSIVO",AREA="AREA",BANNER="FAIXA",BATTLE="BATALHA",TRAINER="TREINADOR",WILD="SELVAGEM",LEVEL="NIVEL",RULE="REGRA",FIRST="PRIMEIRO",ENCOUNTER="ENCONTRO",DUPES="DUPLICADOS",CLAUSE="CLAUSULA",FAINT="DESMAIO",PERMADEATH="MORTE PERMANENTE",RESTART="REINICIAR",RESET="RESTAURAR",ITEMFINDER="ITEMFINDER",CAPTURE="CAPTURA",USE="USAR",HEAL="CURAR",RESET="RESETAR",SAVE="SALVAR",APPLY="APLICAR",KEEP="MANTER",CANCEL="CANCELAR",OPEN="ABRIR",HELP="AJUDA",BACK="VOLTAR",SELECT="SELECT",CONTEXT="CONTEXTO",PROFILE="PERFIL",CONVERT="CONVERTER",PERMANENT="PERMANENTE",TILES="TILES",tiles="tiles"}
+ if s:find(" > ",1,true) then local a={};for part in s:gmatch("[^>]+") do part=part:match("^%s*(.-)%s*$");a[#a+1]=CPPT[part] or (part:gsub("[%a_]+",map)) end;return table.concat(a," > ")end
+ return (s:gsub("[%a_]+",map))
+end
+
 local function menuText(g,txt,x,y,w,h,c,maxScale)
   local f=g.getFont()
   local sc=math.min(maxScale or 1,w/math.max(1,f:getWidth(txt)),h/math.max(1,f:getHeight()))
@@ -230,7 +772,7 @@ local function menuText(g,txt,x,y,w,h,c,maxScale)
 end
 local function menuBand(g,x,y,w,h,txt)
   menuColor(g,menuTheme.band); g.rectangle("fill",x,y,w,h)
-  menuText(g,txt,x+7,y+2,w-14,h-4)
+  menuText(g,cpLabel(txt),x+7,y+2,w-14,h-4)
 end
 local function menuChrome(g,w,h,title,footer,alpha,size)
   local a=math.max(0,math.min(1,(tonumber(alpha) or 90)/100))
@@ -247,7 +789,8 @@ end
 local dexUnlocked=setmetatable({}, {__mode="k"})
 local function hasTownMap(game)
   local flags=game and game.save and game.save.flags
-  if type(flags)=="table" and flags.CLASSIC_PLUS_TOWN_MAP_RECEIVED==true then return true end
+  if type(flags)=="table" and (flags.CLASSIC_PLUS_TOWN_MAP_RECEIVED==true or flags.EVENT_GOT_TOWN_MAP==true) then return true end
+  local pc=game and game.save and game.save.pcItems;if pc and (tonumber(pc.TOWN_MAP) or 0)>0 then return true end
   local inv=game and game.save and game.save.inventory
   local n=type(inv)=="table" and inv.TOWN_MAP
   return n==true or (type(n)=="number" and n>0) or type(n)=="table"
@@ -308,10 +851,11 @@ local questSpecs={
   TEXT_WARDENSHOUSE_WARDEN={"WARDENS_HOUSE",{"EVENT_GOT_HM04"},"HM_STRENGTH"},
   TEXT_SILPHCO11F_SILPH_PRESIDENT={"SILPH_CO_11F",{"EVENT_GOT_MASTER_BALL"}},
   TEXT_MUSEUM1F_SCIENTIST2={"MUSEUM_1F",{"EVENT_GOT_OLD_AMBER"},"OLD_AMBER"},
-  TEXT_VERMILIONOLDRODHOUSE_FISHING_GURU={"VERMILION_OLD_ROD_HOUSE",{"EVENT_GOT_OLD_ROD"},"OLD_ROD"},
-  TEXT_FUCHSIAGOODRODHOUSE_FISHING_GURU={"FUCHSIA_GOOD_ROD_HOUSE",{"EVENT_GOT_SUPER_ROD"},"SUPER_ROD"},
-  TEXT_ROUTE12SUPERRODHOUSE_FISHING_GURU={"ROUTE_12_SUPER_ROD_HOUSE",{"EVENT_GOT_GOOD_ROD"},"GOOD_ROD"},
-  TEXT_ROUTE2GATE_OAKS_AIDE={"ROUTE_2_GATE",{"EVENT_GOT_HM05","EVENT_GOT_HM_FLASH"},"HM_FLASH"},
+  TEXT_VERMILIONOLDRODHOUSE_FISHING_GURU={"VERMILION_OLD_ROD_HOUSE",{"EVENT_GOT_GOOD_ROD"},"GOOD_ROD"},
+  CP_EXP_ROUTE22_OLD_ROD={"ROUTE_22",{"EVENT_GOT_OLD_ROD"},"OLD_ROD"},
+  
+  TEXT_ROUTE12SUPERRODHOUSE_FISHING_GURU={"ROUTE_12_SUPER_ROD_HOUSE",{"CLASSIC_PLUS_ROUTE12_GOLD_CAP"},"GOLD_BOTTLE_CAP"},
+  CP_EXP_MTMOON_FLASH_AIDE={"MT_MOON_POKECENTER",{"EVENT_GOT_HM05","EVENT_GOT_HM_FLASH"},"HM_FLASH"},
   TEXT_ROUTE11GATE2F_OAKS_AIDE={"ROUTE_11_GATE_2F",{"EVENT_GOT_ITEMFINDER"},"ITEMFINDER"},
   TEXT_ROUTE15GATE2F_OAKS_AIDE={"ROUTE_15_GATE_2F",{"EVENT_GOT_EXP_ALL"},"EXP_ALL"},
   TEXT_COPYCATSHOUSE2F_COPYCAT={"COPYCATS_HOUSE_2F",{"EVENT_GOT_TM31"}},
@@ -425,7 +969,7 @@ local R35=(function()
   function M.prizeFlag(species)return "mod:cp_r35_prize_"..species end
   local function addMons(out,list,game,locked)
     for _,r in ipairs(list)do if game.data.pokemon and game.data.pokemon[r[1]] then
-      out[#out+1]={kind="mon",species=r[1],cost=r[2],level=r[3],champion=locked==true}
+      out[#out+1]={kind="mon",species=r[1],cost=cpViola and math.min(9999,math.ceil(r[2]*1.20/100)*100) or r[2],level=r[3],champion=locked==true}
     end end
   end
   function M.catalog(game,window)
@@ -436,7 +980,7 @@ local R35=(function()
     elseif window==2 then
       addMons(out,second,game);if M.champion(game) then addMons(out,championShared,game,true) end
     elseif window==3 then
-      for _,r in ipairs(items) do if game.data.items and game.data.items[r[1]] then out[#out+1]={kind="item",item=r[1],cost=r[2]} end end
+      for _,r in ipairs(items) do if game.data.items and game.data.items[r[1]] then out[#out+1]={kind="item",item=r[1],cost=cpViola and ({MOON_STONE=500,LINK_CORD=750,SAFARI_BALL=300,BOTTLE_CAP=1500,RARE_CANDY=2500,HELIX_FOSSIL=4000,DOME_FOSSIL=4000,OLD_AMBER=6000,GOLD_BOTTLE_CAP=9000})[r[1]] or r[2]} end end
     end
     return out
   end
@@ -466,7 +1010,7 @@ local R35=(function()
   -- NPC placement uses only the current user-owned live map. Never consume a
   -- warp/sign/counter tile, grass, connection edge, or articulation point.
   local dirs={{1,0},{-1,0},{0,1},{0,-1}}
-  function M.safeCell(ow)
+  function M.safeCell(ow,predicate)
     local map=ow and ow.map;local d=map and map.def
     local w,h=map and map.widthCells,map and map.heightCells
     if not (d and w and h and map.isWalkableCell) or w*h>100000 then return end
@@ -500,7 +1044,7 @@ local R35=(function()
     local candidates={}
     for y=1,h-2 do for x=1,w-2 do
       local k=key(x,y)
-      if valid(x,y) and k~=player and not adjacentOnly[k] and (not reachable or reachable[k]) and not (p.targetX==x and p.targetY==y) and not nearProtected(x,y)
+      if valid(x,y) and (not predicate or predicate(map,x,y)) and k~=player and not adjacentOnly[k] and (not reachable or reachable[k]) and not (p.targetX==x and p.targetY==y) and not nearProtected(x,y)
         and not (map.isGrassCell and map:isGrassCell(x,y)) and not (map.isWaterCell and map:isWaterCell(x,y))
         and not (map.isCounterCell and map:isCounterCell(x,y)) and not (ow.npcAtCell and ow:npcAtCell(x,y)) then
         local cells=openAround(x,y);local n=#cells
@@ -678,6 +1222,17 @@ local function pendingMarker(game,mapId,obj)
     if not (f.EVENT_GOT_TM13 and f.EVENT_GOT_TM48 and f.EVENT_GOT_TM49) then return "event" end
     return
   end
+  if mapId=="ROUTE_12_SUPER_ROD_HOUSE" and key=="TEXT_ROUTE12SUPERRODHOUSE_FISHING_GURU" then
+    if not f.CLASSIC_PLUS_ROUTE12_GOLD_CAP and game.data.items and game.data.items.GOLD_BOTTLE_CAP
+      and (f.EVENT_GOT_OLD_ROD or nativeItemOwned(save,"OLD_ROD"))
+      and (f.EVENT_GOT_GOOD_ROD or nativeItemOwned(save,"GOOD_ROD")) then return "event" end
+    return
+  end
+  if mapId=="SAFARI_ZONE_SECRET_HOUSE" and key=="TEXT_SAFARIZONESECRETHOUSE_FISHING_GURU"
+     and (f.EVENT_GOT_HM03 or nativeItemOwned(save,"HM_SURF")) then
+    if not f.EVENT_GOT_SUPER_ROD and not nativeItemOwned(save,"SUPER_ROD") then return "event" end
+    return
+  end
   r=questSpecs[key]
   if not r or r[1]~=mapId then return end
   for _,flag in ipairs(r[2]) do if f[flag] then return end end
@@ -818,25 +1373,68 @@ do
       and not (runner and runner.isRunning and runner:isRunning())
       and #(ow.scriptMoves or {})==0
   end
-  local function startItem(game,top)
-    if not (game and top and top.game==game and top.startCloses and type(top.items)=="table") then return false end
-    if top.screenId and top.screenId~="StartMenu" then return false end
-    local row=top.items[top.index];if not row then return false end
-    if normLabel(row.label)=="ITEM" then return true end
-    local ok,label=pcall(function() return require("src.core.Strings")("ITEM") end)
-    return ok and normLabel(row.label)==normLabel(label)
+  local escapeIds={DIG="dig",TELEPORT="teleport"}
+  local function knowsMove(mon,move)
+    for _,v in ipairs(mon.moves or {}) do if type(v)=="table" and v.id==move then return true end end
   end
-  function Field22.bikeAvailable(game,top)
+  local function hasEscapeTM(save,data,move)
+    local function owns(box,id)
+      local n=type(box)=="table" and box[id]
+      return n==true or (type(n)=="number" and n>0)
+    end
+    for id,item in pairs(data.items or {}) do
+      local m=type(item)=="table" and item.machine
+      if type(m)=="table" and m.kind=="TM" and m.move==move and (owns(save.inventory,id) or owns(save.pcItems,id)) then return true end
+    end
+    return false
+  end
+  function Field22.escapeUser(game,pref,move,onlyMon)
+    if not escapeIds[move] or not game or not game.save or not game.data then return end
+    local save,data=game.save,game.data
+    local mode=tonumber(pref(game,"field_"..escapeIds[move].."_mode"))
+    if mode~=0 and mode~=2 then mode=1 end
+    -- Known moves always retain native priority, including naturally learned moves.
+    for _,mon in ipairs(save.party or {}) do
+      if (not onlyMon or onlyMon==mon) and knowsMove(mon,move) then return mon end
+    end
+    if mode==0 or (mode==1 and not hasEscapeTM(save,data,move)) then return end
+    for _,mon in ipairs(save.party or {}) do
+      if not onlyMon or onlyMon==mon then
+        local def=data.pokemon and data.pokemon[mon.species]
+        for _,v in ipairs(def and def.tmhm or {}) do
+          if (type(v)=="table" and (v.move or v.id) or v)==move then return mon end
+        end
+      end
+    end
+  end
+  function Field22.escapeAllowed(game,move)
+    local ow=game and game.overworld;local map=ow and ow.map
+    if not escapeIds[move] or not (game and game.save and game.save.lastHeal and map and type(map.id)=="string" and type(map.def)=="table" and type(ow.beginTeleportOut)=="function") then return false end
+    local id=map.id
+    if game.save.safari or id:find("SAFARI_ZONE",1,true) or ({LORELEIS_ROOM=true,BRUNOS_ROOM=true,AGATHAS_ROOM=true,LANCES_ROOM=true,CHAMPIONS_ROOM=true,CHAMPION_ROOM=true,HALL_OF_FAME=true})[id] then return false end
+    local ts=map.def.tileset
+    local outside=ts=="OVERWORLD" or ts=="PLATEAU"
+    local ok,Map=pcall(require,"src.world.Map")
+    local ok2,Defaults=pcall(require,"src.world.FieldDefaults")
+    if ok and ok2 and type(Map.isOutside)=="function" and type(Defaults.field)=="function" then
+      local success,r=pcall(function()return Map.isOutside(map.def,Defaults.field(game.data,"outsideTilesets"))end)
+      if success and type(r)=="boolean" then outside=r end
+    end
+    local items=game.cpEditionBridgeV1 and game.cpEditionBridgeV1.items
+    if items and type(items.fieldEscapeMap)=="function" and items.fieldEscapeMap(game,map,move) then return true end
+    if move=="TELEPORT" then return outside end
+    return not not ({FOREST=true,CEMETERY=true,CAVERN=true,FACILITY=true,INTERIOR=true})[ts]
+  end
+  function Field22.useEscape(game,pref,move,onlyMon,partyState)
     local ow=game and game.overworld
-    if not startItem(game,top) or not idle(game,ow) or not bagHas(game,"BICYCLE") then return false end
-    -- Never dismiss an unrelated stack state.
-    local states=game.stack and game.stack.states
-    if type(states)~="table" or states[#states]~=top or states[#states-1]~=ow then return false end
-    if ow.player.surfing or (game.save.onBike and game.save.forcedBike) then return false end
-    if game.save.onBike then return true end
-    if type(ow.bikeAllowed)~="function" then return false end
-    local ok,allowed=pcall(ow.bikeAllowed,ow,ow.map.id)
-    return ok and not not allowed
+    if not idle(game,ow) or not Field22.escapeAllowed(game,move) or not Field22.escapeUser(game,pref,move,onlyMon) then return false end
+    if partyState then
+      if game.stack:top()~=partyState or partyState.screenId~="PartyMenu" or partyState.game~=game or partyState.battle or partyState.pickOnly or partyState.itemUse or partyState.tmhm or partyState.forceSwitch then return false end
+      game.stack:pop()
+    elseif game.stack:top()~=ow then return false end
+    -- Same native warp/animation as WorldAPI, never edit map, PP or inventory.
+    ow:beginTeleportOut()
+    return true
   end
   local function actions(mod)
     local ok,rows=pcall(function() return mod.world:availableFieldActions() end)
@@ -846,42 +1444,16 @@ do
     end
     return out
   end
-  -- R31: the field shortcut has priority ONLY in a known outdoor tileset,
-  -- with the Bicycle in one of the first three physical Bag rows. Native
-  -- eligibility and execution remain authoritative (no direct save writes).
-  local function outdoorBikeMap(ow)
-    local map=ow and ow.map
-    local def=map and map.def
-    if not def then return false end
-    local ts=def.tileset
-    return ts=="OVERWORLD" or ts=="FOREST" or ts=="SHIP_PORT" or ts=="PLATEAU"
-  end
-  function Field22.claimOverworldBike(mod,pref,game,before,released)
-    local ow=game and game.overworld
-    if not ow or before~=ow or game.stack:top()~=ow
-      or (not released and not game.input:wasPressed("select")) or not pref(game,"shortcut_bike")
-      or not idle(game,ow) or not outdoorBikeMap(ow)
-      or not bagPassiveHas(game,"BICYCLE") then return false end
-    -- Do not hijack combined buttons or native movement/transitions.
-    for _,key in ipairs({"a","b","start","up","down","left","right"}) do
-      if not released and game.input:wasPressed(key) then return false end
-    end
-    if ow.player.surfing or game.save.forcedBike then return false end
-    if type(ow.bikeAllowed)~="function" then return false end
-    local ok,allowed=pcall(ow.bikeAllowed,ow,ow.map.id)
-    if not ok or not allowed or not actions(mod).bicycle then return false end
-    -- Once claimed, this SELECT cannot open the event inspector even if
-    -- the native action refuses. The next independent press is unaffected.
-    local called,used=pcall(function() return mod.world:useFieldAction("bicycle") end)
-    if not called then mod.log:warn("CP R31 bike shortcut: %s",tostring(used)) end
-    return true
-  end
   -- R34: registration stores item IDs, never inventory positions. The
   -- immediate native World API covers Bicycle and rods; other owned Bag
   -- items enter the native Bag USE callback, never TOSS. If the runtime
   -- menu shape differs, leave the selected Bag row for manual use.
   local selectKeys={"up","down","left","right","a","b"}
-  function Field22.registerable(game)
+  local menuShortcuts={{id="@MENU_DEXNAV",label="DEXNAV"},{id="@MENU_DEX",label="POKEDEX"},{id="@MENU_MAP",label="TOWN MAP"},{id="@MENU_PARTY",label="PARTY"},{id="@MENU_BAG",label="BAG"},{id="@MENU_PC",label="PC"},{id="@MENU_HM",label="FIELD HMs"},{id="@FIELD_DIG",label="DIG"},{id="@FIELD_TELEPORT",label="TELEPORT"}}
+  function Field22.registrationLabel(id)
+    for _,r in ipairs(menuShortcuts) do if r.id==id then return cpLabel(r.label) end end
+  end
+  function Field22.registerable(game,field)
     local rows={{id=false,label="NONE"}}
     for id,item in pairs(game.save and game.save.inventory or {}) do
       local d=game.data and game.data.items and game.data.items[id]
@@ -896,12 +1468,84 @@ do
       if a.label~=b.label then return a.label<b.label end
       return a.id<b.id
     end)
+    if field then for i,r in ipairs(menuShortcuts) do table.insert(rows,i+1,r) end end
     return rows
   end
+  function Field22.context(game)
+    local ow=game and game.overworld
+    local map=ow and ow.map
+    local id=tostring(map and map.id or ""):upper()
+    local ts=tostring(map and map.def and map.def.tileset or ""):upper()
+    if ow and ow.player and ow.player.surfing then return "surf" end
+    if ts=="FOREST" or id:find("FOREST",1,true) then return "forest" end
+    if ts=="CAVERN" or ts=="CAVE" or id:find("CAVE",1,true) or id:find("MT_MOON",1,true) or id:find("ROCK_TUNNEL",1,true) or id:find("SEAFOAM",1,true) or id:find("VICTORY_ROAD",1,true) then return "cave" end
+    if id:find("POKEMON_TOWER",1,true) or id:find("ROCKET_HIDEOUT",1,true) or id:find("SILPH_CO",1,true) or id:find("POWER_PLANT",1,true) or id:find("POKEMON_MANSION",1,true) or id:find("CINNABAR_MANSION",1,true) or id:find("SS_ANNE",1,true) then return "dungeon" end
+    return "overworld"
+  end
+  function Field22.registered(mod,pref,game,key)
+    local ctx=Field22.context(game)
+    if ctx~="overworld" then
+      local id=pref(game,"registered_"..ctx.."_"..key)
+      if id=="@NONE" then return "" end
+      if type(id)=="string" and id~="" then return id end
+    end
+    return pref(game,"registered_"..key)
+  end
+  local function openRegisteredMenu(mod,pref,game,id)
+    local s,ow=game.save,game.overworld
+    local flags=s.flags or {}
+    local dex=flags.EVENT_GOT_POKEDEX or flags.CLASSIC_PLUS_POKEDEX_RECEIVED or dexUnlocked[s]
+    if id=="@MENU_DEXNAV" or id=="@MENU_PC" then
+      if dex and hasTownMap(game) and dexOpen and not (id=="@MENU_PC" and s.safari) then dexOpen(game,nil,id=="@MENU_PC" and "pc" or "root") end
+    elseif id=="@MENU_DEX" then
+      if dex then mod.ui.push(game,"PokedexMenu") end
+    elseif id=="@MENU_MAP" then
+      if hasTownMap(game) then openTownMap(game,mod) end
+    elseif id=="@MENU_PARTY" then
+      if #(s.party or {})>0 then mod.ui.push(game,"PartyMenu",{}) end
+    elseif id=="@MENU_BAG" then
+      mod.ui.push(game,"BagMenu",{})
+    elseif id=="@MENU_HM" then
+      local ok,Menu=pcall(require,"src.ui.Menu")
+      if not ok or not Menu.new then return end
+      local rows={};local map=ow.map
+      for _,k in ipairs({"cut","surf","strength","flash","dig","teleport"}) do
+        local move=k:upper()
+        local info=actions(mod)[k]
+        if escapeIds[move] then
+          info=Field22.escapeAllowed(game,move) and Field22.escapeUser(game,pref,move) and {label=move} or nil
+        end
+        if info then
+          local action=k
+          rows[#rows+1]={label=cpLabel(info.label or k:upper()),onSelect=function()
+            if game.save==s and game.overworld==ow and ow.map==map and game.stack:top()==ow and idle(game,ow) then
+              if escapeIds[move] then Field22.useEscape(game,pref,move) else mod.world:useFieldAction(action) end
+            end
+          end}
+        end
+      end
+      if mod.world.canFly and mod.world:canFly() then
+        rows[#rows+1]={label="FLY",onSelect=function()
+          mod.ui.push(game,"TownMap",{fly=true,onFly=function(mapId)
+            if game.save==s and game.overworld==ow and ow.map==map then mod.world:flyTo(mapId) end
+          end})
+        end}
+      end
+      -- Native party keeps target selection (for example Softboiled) and
+      -- its own HM compatibility rules; do not fake permissions.
+      if #rows==0 then rows[1]={label=cpLabel("NO FIELD ACTIONS"),onSelect=function()end} end
+      rows[#rows+1]={label=cpLabel("PARTY"),onSelect=function()if #(s.party or {})>0 then mod.ui.push(game,"PartyMenu",{}) end end}
+      rows[#rows+1]={label=cpLabel("BACK"),onSelect=function()end}
+      game.stack:push(Menu.new(game,rows,{tx=2,ty=0,tw=17,th=math.min(18,#rows*2+2)}))
+    end
+  end
   local function invokeRegistered(mod,pref,game,key)
-    local id=pref(game,"registered_"..key)
+    local id=Field22.registered(mod,pref,game,key)
     local ow=game.overworld
-    if not id or id=="" or not bagHas(game,id) or game.stack:top()~=ow or not idle(game,ow) then return end
+    if not id or id=="" or game.stack:top()~=ow or not idle(game,ow) then return end
+    if id=="@FIELD_DIG" or id=="@FIELD_TELEPORT" then return Field22.useEscape(game,pref,id:sub(8)) end
+    if id:match("^@MENU_") then return openRegisteredMenu(mod,pref,game,id) end
+    if not bagHas(game,id) then return end
     if id=="BICYCLE" then
       if actions(mod).bicycle then mod.world:useFieldAction("bicycle") end
       return
@@ -914,7 +1558,7 @@ do
       return
     end
     local BagMenu=require("src.ui.BagMenu")
-    local list=BagMenu.new(game)
+    local list=BagMenu.new(game,{cpAll=true})
     if not list or type(list.items)~="table" then return end
     for i,row in ipairs(list.items) do
       if row.value==id and not row.cancel then
@@ -944,6 +1588,137 @@ do
         end
         return
       end
+    end
+  end
+  -- R38 hotfix: the raw gamepad callback runs BEFORE input.step. Let
+  -- SELECT+A/B reach the native Input source tracker rather than video
+  -- hotkeys when the CP SELECT modifier owns the overworld. Physical
+  -- extra controls are optional and claimed only with an assigned item.
+  function Field22.rawController(mod,pref)
+    local direct={x="x",y="y",triggerleft="l2",triggerright="r2"}
+    local pending={}
+    local chord={};local shoulder={};local speedBlocked={}
+    local function normalize(k)
+      k=type(k)=="string" and k:lower() or k
+      if k=="lefttrigger" or k=="l2" or k=="lt" then return "triggerleft" end
+      if k=="righttrigger" or k=="r2" or k=="rt" then return "triggerright" end
+      return k
+    end
+    local function inWorld(game)
+      local ow=game and game.overworld
+      return ow and game.stack and game.stack:top()==ow and game.save and ow.map and ow.player
+    end
+    local function selected(input,joystick)
+      if (input.state and input.state.select) or (input.aliasHeld and input.aliasHeld.select) then return true end
+      if input.padBindings and input.padBindings.back=="select" and joystick and joystick.isGamepadDown then
+        local ok,down=pcall(joystick.isGamepadDown,joystick,"back")
+        return ok and down==true
+      end
+      return false
+    end
+    local function assigned(game,key)
+      local id=key and Field22.registered(mod,pref,game,key)
+      return type(id)=="string" and id~=""
+    end
+    local function zoomEligible(game,button)
+      return (button=="triggerleft" or button=="triggerright") and Field22.mapZoom and Field22.mapZoom(game,button,true)
+    end
+    local function nativeSpeed(game,button,ev)
+      if button~="leftshoulder" and button~="rightshoulder" and button~="triggerleft" and button~="triggerright" then return false end
+      local top=game.stack and game.stack:top()
+      if not top or top.onGamepadPressed then return false end -- controller binding capture
+      local action=ev and ev.rawSpeed or (game.input.padAction and game.input:padAction(button,game.input.shoulderGameplay))
+      return action=="speedUp" or action=="speedDown"
+    end
+    local function claim(game,ev,button)
+      local key=direct[button];local ow=game.overworld
+      local zoom=key and zoomEligible(game,button) and true or false
+      if not key or pending[button] or not idle(game,ow) or selected(game.input,ev.joystick)
+        or not (zoom or (inWorld(game) and assigned(game,key))) then return false end
+      pending[button]={game=game,save=game.save,map=ow.map,ow=ow,joystick=ev.joystick,key=key,context=Field22.context(game),
+        id=Field22.registered(mod,pref,game,key),zoom=zoom}
+      if zoom then
+        local ok,err=pcall(Field22.mapZoom,game,button,false)
+        if not ok then mod.log:warn("CP map zoom: %s",tostring(err)) end
+      end
+      return true
+    end
+    local function release(game,ev,button)
+      local done=pending[button]
+      if not done or done.joystick~=ev.joystick then return false end
+      pending[button]=nil
+      if done.zoom then return true end
+      if done.game==game and done.save==game.save and inWorld(game) and done.ow==game.overworld
+        and done.map==game.overworld.map and done.context==Field22.context(game) and not selected(game.input,ev.joystick)
+        and Field22.registered(mod,pref,game,done.key)==done.id then
+        local ok,err
+        ok,err=pcall(invokeRegistered,mod,pref,game,done.key)
+        if not ok then mod.log:warn("CP registered gamepad item: %s",tostring(err)) end
+      end
+      return true
+    end
+    return function(next,game,ev)
+      local input=game and game.input
+      if type(input)~="table" or type(ev)~="table" then return next(game,ev) end
+      local button=normalize(ev.button or ev.axis)
+      if ev.phase=="pressed" then
+        -- A fresh press also recovers from a missed release after disconnect.
+        if pending[button] then pending[button]=nil end
+        if (button=="leftshoulder" or button=="rightshoulder") and inWorld(game) and idle(game,game.overworld) and selected(input,ev.joystick) and Field22.mapStyle and Field22.mapStyle(game,button=="rightshoulder") then
+          shoulder[button]=ev.joystick or true;game.cpMapShoulderClaimed=true;return
+        end
+        if (button=="a" or button=="b") and inWorld(game) and selected(input,ev.joystick) then
+          -- Native Input:gamepadpressed deliberately ignores video hotkeys.
+          -- Route owned SELECT+A/B directly to the logical source tracker,
+          -- with a paired release; standalone A/B keep the original mapping.
+          local action=input.padBindings and input.padBindings[button]
+          if action~="a" and action~="b" then action=button end
+          if type(input.sourcePress)=="function" and type(input.sourceRelease)=="function" then
+            local source="mod:cp_exploration:chord:"..button
+            local old=chord[button]
+            if old then old.input:sourceRelease(old.action,old.source) end
+            chord[button]={input=input,action=action,source=source,joystick=ev.joystick}
+            return input:sourcePress(action,source)
+          end
+          if type(input.gamepadpressed)=="function" and input.padBindings
+             and (input.padBindings[button]=="a" or input.padBindings[button]=="b")
+             and (not input.padAction or not input:padAction(button,input.shoulderGameplay)) then
+            return input:gamepadpressed(ev.joystick,button)
+          end
+        end
+        if claim(game,ev,button) then return end
+        if nativeSpeed(game,button,ev) then speedBlocked[button]=ev.joystick or true;return end
+      elseif ev.phase=="released" then
+        if speedBlocked[button]==(ev.joystick or true) then speedBlocked[button]=nil;return end
+        if shoulder[button] and shoulder[button]==(ev.joystick or true) then shoulder[button]=nil;return end
+        local owned=chord[button]
+        if owned and owned.joystick==ev.joystick then
+          chord[button]=nil
+          return owned.input:sourceRelease(owned.action,owned.source)
+        end
+        if release(game,ev,button) then return end
+      elseif ev.phase=="axis" and (button=="triggerleft" or button=="triggerright")
+        and type(input.triggerAxis)=="function" then
+        local owns=pending[button] and pending[button].joystick==ev.joystick
+        local blocked=speedBlocked[button]==(ev.joystick or true)
+        local speed=nativeSpeed(game,button,ev)
+        local eligible=not pending[button] and idle(game,game.overworld) and not selected(input,ev.joystick)
+          and (zoomEligible(game,button) or (inWorld(game) and assigned(game,direct[button])))
+        -- Keep the native trigger hysteresis; never call it a second time
+        -- through vanilla after consuming an edge.
+        if owns or eligible or blocked or (speed and not selected(input,ev.joystick)) then
+          local actual,phase=input:triggerAxis(button,ev.value)
+          if actual then
+            if phase=="pressed" then
+              if not claim(game,ev,button) and speed then speedBlocked[button]=ev.joystick or true end
+            elseif phase=="released" then
+              if speedBlocked[button]==(ev.joystick or true) then speedBlocked[button]=nil else release(game,ev,button) end
+            end
+            return
+          end
+        end
+      end
+      return next(game,ev)
     end
   end
   -- Keep native engine input and the real physical/input alias state intact.
@@ -996,15 +1771,20 @@ do
           or ow.engaging or ow.emote or ow.cutAnim or ow.healAnim
           or (ow.runner and ow.runner.isRunning and ow.runner:isRunning()))
         and #(ow.scriptMoves or {})==0 then
-        session={game=game,save=game.save,world=ow,map=ow.map,blocked={}}
+        session={game=game,save=game.save,world=ow,map=ow.map,context=Field22.context(game),blocked={}}
         -- A movement key already held before SELECT is not a registration.
         for _,k in ipairs(selectKeys) do
           if input:isDown(k) and not input:wasPressed(k) then session.blocked[k]=true;session.cancelTap=true end
         end
       end
+      if game.cpMapShoulderClaimed then
+        if session then session.cancelled=true end
+        if not held then game.cpMapShoulderClaimed=nil end
+        if not session then next(game,dt);return "suppress" end
+      end
       if not session then next(game,dt);return "native" end
       if session.game~=game or session.save~=game.save or ow~=session.world or not ow
-        or ow.map~=session.map or top~=ow then session.cancelled=true end
+        or ow.map~=session.map or session.context~=Field22.context(game) or top~=ow then session.cancelled=true end
       local count,key=0,nil
       local anyKey=input:isDown("start")
       if anyKey or input:wasPressed("start") then session.cancelled=true end
@@ -1036,7 +1816,7 @@ do
       local done=session;session=nil
       mask(next,game,dt)
       if done.cancelled or game.stack:top()~=ow or game.save~=done.save or ow.map~=done.map
-        or not idle(game,ow) then return "suppress" end
+        or not idle(game,ow) or done.context~=Field22.context(game) then return "suppress" end
       if done.key then
         local ok,err=pcall(invokeRegistered,mod,pref,game,done.key)
         if not ok then mod.log:warn("CP R34 registered item: %s",tostring(err)) end
@@ -1132,7 +1912,222 @@ do
     else return false end
     return actions(mod)[id]~=nil
   end
+  -- Field moves without occupying a move slot. Native learned moves retain
+  -- priority; alternative eligibility requires a carried HM, badge and
+  -- actual species compatibility (never grants the move to the mon).
+  local hmOrder={"FLY","FLASH","CUT","SURF","STRENGTH"}
+  local hmItems={CUT={"HM_CUT","HM01","CASCADEBADGE"},FLY={"HM_FLY","HM02","THUNDERBADGE"},
+    SURF={"HM_SURF","HM03","SOULBADGE"},STRENGTH={"HM_STRENGTH","HM04","RAINBOWBADGE"},
+    FLASH={"HM_FLASH","HM05","BOULDERBADGE"}}
+  function Field22.hmUser(save,data,move,onlyMon)
+    local row=hmItems[move];if not row or not save or not data then return end
+    local inv=save.inventory or {}
+    local function owns(id)
+      local n=inv[id];return n==true or (type(n)=="number" and n>0)
+    end
+    local gate=data.constants and data.constants.hmBadges and data.constants.hmBadges[move]
+    local badge=type(gate)=="table" and gate.badge or row[3]
+    if not owns(badge) then return end
+    local function ownsHM(id)
+      local n=save.pcItems and save.pcItems[id]
+      return owns(id) or n==true or (type(n)=="number" and n>0)
+    end
+    local carried=ownsHM(row[1]) or ownsHM(row[2])
+    if not carried then for id,item in pairs(data.items or {}) do
+      local m=type(item)=="table" and item.machine
+      if type(m)=="table" and m.kind=="HM" and m.move==move and ownsHM(id) then carried=true;break end
+    end end
+    if not carried then return end
+    for _,mon in ipairs(save.party or {}) do if not onlyMon or onlyMon==mon then
+      local def=data.pokemon and data.pokemon[mon.species]
+      for _,m in ipairs(def and def.tmhm or {}) do
+        local id=type(m)=="table" and (m.move or m.id) or m
+        if id==move then return mon end
+      end
+    end end
+  end
+  -- One permanent record per outdoor tree block. Only record after the
+  -- engine's actual cut changes its block and starts the tree animation.
+  -- Refuse stale/mismatched blocks and never preserve cut grass/Gym plants.
+  function Field22.worldFeatures(mod,pref)
+    local game,lastMap,lastSave
+    local wrapped=setmetatable({},{__mode="k"})
+    local cardWrapped=setmetatable({},{__mode="k"})
+    local ledgerKey="permanentCutTreesV1"
+    local function swapAfter(g,before)
+      local field=g and g.data and g.data.field
+      for _,r in ipairs(field and field.cutTreeSwaps or {}) do
+        if r.before==before and type(r.after)=="number" and r.after~=before then return r.after end
+      end
+    end
+    local function readLedger()
+      local ok,t=pcall(function()return mod.save:get(ledgerKey,{})end)
+      if ok and type(t)=="table" then return t end
+      return {}
+    end
+    local function apply(g,ow)
+      local map=ow and ow.map
+      if not (g and g.save and map and map.def and map.def.tileset=="OVERWORLD"
+        and pref(g,"permanent_cut") and type(map.blockAt)=="function" and type(map.setBlock)=="function"
+        and type(map.cellTile)=="function" and type(map.inBounds)=="function") then return end
+      local rows=readLedger()[map.id];if type(rows)~="table" then return end
+      local changed=false
+      for _,r in pairs(rows) do
+        if type(r)=="table" and type(r.x)=="number" and type(r.y)=="number"
+          and r.x%1==0 and r.y%1==0 and type(r.before)=="number" and type(r.after)=="number"
+          and swapAfter(g,r.before)==r.after and map:inBounds(r.x,r.y)
+          and map:cellTile(r.x,r.y)==0x3d then
+          local bx,by=math.floor(r.x/2),math.floor(r.y/2)
+          if map:blockAt(bx,by)==r.before then
+            map:setBlock(bx,by,r.after)
+            -- Let native reload/reset restore the original block before
+            -- reapplying our ledger, or when the setting is disabled.
+            ow.cutBlocks=ow.cutBlocks or {};ow.cutBlocks[map.id]=ow.cutBlocks[map.id] or {}
+            table.insert(ow.cutBlocks[map.id],{bx=bx,by=by,block=r.before})
+            changed=true
+          end
+        end
+      end
+      if changed and map.renderer and map.renderer.rebuild then map.renderer:rebuild() end
+    end
+    local function attach(g)
+      game=g
+      local ow=g and g.overworld
+      if not ow or not g.save then return end
+      if not wrapped[ow] and type(ow.startCutTreeAnim)=="function" then
+        wrapped[ow]=true
+        local original=ow.startCutTreeAnim
+        ow.startCutTreeAnim=function(self,x,y,...)
+          local map=self.map
+          local res=original(self,x,y,...)
+          if game~=g or self~=g.overworld or not g.save or not pref(g,"permanent_cut")
+            or not map or map~=self.map or not map.def or map.def.tileset~="OVERWORLD"
+            or type(x)~="number" or type(y)~="number" or not map:inBounds(x,y) then return res end
+          local rows=self.cutBlocks and self.cutBlocks[map.id]
+          local record=type(rows)=="table" and rows[#rows]
+          local bx,by=math.floor(x/2),math.floor(y/2)
+          local after=record and swapAfter(g,record.block)
+          if not record or record.bx~=bx or record.by~=by or not after
+            or map:blockAt(bx,by)~=after then return res end
+          local ledger=readLedger()
+          ledger[map.id]=type(ledger[map.id])=="table" and ledger[map.id] or {}
+          ledger[map.id][bx..":"..by]={x=x,y=y,before=record.block,after=after}
+          local ok,err=pcall(function()mod.save:set(ledgerKey,ledger)end)
+          if not ok then mod.log:warn("CP permanent tree save: %s",tostring(err)) end
+          return res
+        end
+      end
+      if lastMap~=ow.map or lastSave~=g.save then
+        lastMap,lastSave=ow.map,g.save;apply(g,ow)
+      end
+    end
+    mod.events:on("game.ready",function(ev) if ev and ev.game then attach(ev.game) end end)
+    mod.events:on("map.entered",function(ev)
+      local ow=game and game.overworld
+      if ow and ev and ow.map==ev.map then apply(game,ow);lastMap,lastSave=ow.map,game.save
+      else lastMap=nil end
+    end)
+    mod.events:on("save.loaded",function()lastMap,lastSave=nil,nil end)
+    mod.events:on("save.created",function()lastMap,lastSave=nil,nil end)
+    mod.hooks:wrap("input.step",function(next,g,dt)attach(g);return next(g,dt)end)
+    mod.hooks:wrap("fieldmove.eligibility",function(next,move,ctx)
+      local known=next(move,ctx);if known then return known end
+      if game and ctx and game.save==ctx.save then
+        if escapeIds[move] then return Field22.escapeUser(game,pref,move) end
+        if pref(game,"hm_without_teaching") then return Field22.hmUser(ctx.save,ctx.data,move) end
+      end
+    end)
+    mod.hooks:wrap("ui.party.submenu",function(next,g,rows,mon,ctx)
+      local items=next(g,rows,mon,ctx)
+      if type(items)~="table" or not ctx or not ctx.overworld or ctx.battle or not g.save
+        or not pref(g,"hm_without_teaching") then return items end
+      local seen={};for _,r in ipairs(items) do
+        if r.action then seen[r.action]=true end
+        if type(r.move)=="string" then seen[r.move:lower()]=true end
+      end
+      if not (seen.stats and seen.switch and seen.cancel) then return items end
+      local extra={}
+      for _,move in ipairs(hmOrder) do
+        if #items+#extra>=8 then break end
+        if not seen[move:lower()] and Field22.hmUser(g.save,g.data,move,mon) then
+          -- The native PartyMenu maps the move field to its real action.
+          extra[#extra+1]={move=move}
+        end
+      end
+      if #extra==0 then return items end
+      local out={};for _,r in ipairs(extra) do out[#out+1]=r end
+      for _,r in ipairs(items) do out[#out+1]=r end
+      return out
+    end)
+    mod.hooks:wrap("ui.party.submenu",function(next,g,rows,mon,ctx)
+      local items=next(g,rows,mon,ctx)
+      if type(items)~="table" or not ctx or ctx.battle or not ctx.overworld or not g.save or not mon then return items end
+      local seen={};for _,row in ipairs(items) do if row.action then seen[row.action]=true end end
+      if not (seen.stats and seen.switch and seen.cancel) then return items end
+      local out={}
+      for _,row in ipairs(items) do
+        if not escapeIds[row.move] then out[#out+1]=row end
+      end
+      for _,move in ipairs({"TELEPORT","DIG"}) do
+        if #out<8 and Field22.escapeAllowed(g,move) and Field22.escapeUser(g,pref,move,mon) then
+          local actualMove=move
+          table.insert(out,1,{label=actualMove,move=actualMove,onSelect=function(member,actual)
+            actual=actual or g
+            if actual~=g or member~=mon then return end
+            Field22.useEscape(actual,pref,actualMove,member,actual.stack:top())
+          end})
+        end
+      end
+      return out
+    end)
+    -- Add only a text line on the existing native Trainer Card; native
+    -- position and all artwork remain untouched.
+    mod.events:on("screen.pushed",function(ev)
+      local st=ev and ev.state
+      if not st or st.screenId~="TrainerCard" or cardWrapped[st] or type(st.draw)~="function" then return end
+      cardWrapped[st]=true
+      local original=st.draw
+      st.draw=function(self,...)
+        original(self,...)
+        local g=self.game;local save=g and g.save
+        if not save or not (love and love.graphics) then return end
+        local ok,Font=pcall(require,"src.render.Font")
+        if not ok or type(Font.draw)~="function" then return end
+        local graphics=love.graphics
+        graphics.push("all");graphics.setColor(0,0,0,1)
+        Font.draw("COINS/"..math.max(0,math.floor(tonumber(save.coins) or 0)),16,40)
+        local owned,seen=0,0;local dex=save.pokedex or {}
+        for _,v in pairs(dex.owned or {}) do if v==true or v==1 then owned=owned+1 end end
+        for _,v in pairs(dex.seen or {}) do if v==true or v==1 then seen=seen+1 end end
+        Font.draw(string.format("DEX %03d/%03d",owned,math.max(seen,owned)),16,24)
+        graphics.pop()
+      end
+    end)
+  end
   function Field22.install(mod,pref)
+    Field22.worldFeatures(mod,pref)
+    local rawController=Field22.rawController(mod,pref)
+    mod.hooks:wrap("input.gamepad",rawController)
+    local rawAttached=setmetatable({}, {__mode="k"})
+    local function attachRaw(g)
+      if not g or rawAttached[g] or not g.joystickpressed or not g.joystickreleased then return end
+      local ok,Pad=pcall(require,"src.core.GamepadMap")
+      if not ok or type(Pad.mapRawToGamepadButton)~="function" then return end
+      rawAttached[g]=true
+      for _,edge in ipairs({{"joystickpressed","pressed"},{"joystickreleased","released"}}) do
+        local name,phase=edge[1],edge[2];local original=g[name]
+        g[name]=function(self,joystick,index,...)
+          if not joystick or (joystick.isGamepad and joystick:isGamepad()) or (Pad.isAccelerometer and Pad.isAccelerometer(joystick)) then return original(self,joystick,index,...) end
+          local button=Pad.mapRawToGamepadButton(index)
+          if button~="triggerleft" and button~="triggerright" and button~="leftshoulder" and button~="rightshoulder" then return original(self,joystick,index,...) end
+          local fallback=false;local rawSpeed=self.input and self.input.joyAction and self.input:joyAction(index)
+          rawController(function()fallback=true end,self,{phase=phase,joystick=joystick,button=button,rawSpeed=rawSpeed})
+          if fallback then return original(self,joystick,index,...) end
+        end
+      end
+    end
+    mod.events:on("game.ready",function(ev)attachRaw(ev and ev.game)end)
+    mod.hooks:wrap("input.step",function(next,g,dt)attachRaw(g);return next(g,dt)end)
     local currentGame
     local prompts={surf="Use SURF to cross?",cut="Use CUT here?",strength="A movable boulder.\nUse STRENGTH?"}
     local function offer(game,ow,id,x,y,target)
@@ -1158,24 +2153,7 @@ do
     end
     mod.hooks:wrap("input.step",function(next,game,dt)
       currentGame=game
-      local before=game.stack:top()
-      next(game,dt)
-      local top=game.stack:top()
-      -- React only to SELECT on the same native START screen, never to
-      -- A/B/START or SELECT anywhere else.
-      if top~=before or not game.input:wasPressed("select") or not pref(game,"shortcut_bike")
-        or not Field22.bikeAvailable(game,top) then return end
-      game.stack:pop()
-      local ow=game.overworld
-      local ok,used=pcall(function()
-        if game.stack:top()~=ow or not actions(mod).bicycle then return false end
-        return mod.world:useFieldAction("bicycle")
-      end)
-      -- A delayed refusal must not throw the player out of START.
-      if not ok or not used then
-        if game.stack:top()==ow then game.stack:push(top) end
-        if not ok then mod.log:warn("CP R22 bike shortcut: %s",tostring(used)) end
-      end
+      return next(game,dt)
     end)
     -- Boulders are NPC objects, not terrain. Intercept ONLY the exact
     -- native pushable object before dialogue; all other NPCs fall through.
@@ -1223,6 +2201,7 @@ local function navigation(mod)
       overview, cachedMap = nil, nil
       custom = mod.save:get("navigationSettings", {})
       if type(custom) ~= "table" then custom = {} end
+      game.cpEditionBridgeV1=game.cpEditionBridgeV1 or {};game.cpEditionBridgeV1.language=custom.cp_language=="en" and "en" or "pt";cpPortuguese=game.cpEditionBridgeV1.language=="pt"
       if next(custom)==nil then custom.circle_map=true; custom.center_player=true end
       if not custom.hotfix0991 then
         custom.world_size=20; custom.world_alpha=80
@@ -1249,6 +2228,15 @@ local function navigation(mod)
         custom.radarLeftMigrated=true
       end
       if migrateProfiles then migrateProfiles() end
+      if cpViola and not custom.cpViolaSeeded then
+        custom.cpViolaSeeded=true;custom.circle_map=false;custom.world_attach=0;custom.radar_hud=false;custom.start_radar_hud=true
+        custom.radar_size=30;custom.radar_corner=4;custom.radar_alpha=85;custom.world_size=15;custom.world_alpha=75;custom.world_corner=2
+        custom.start_preview_mode=1;custom.start_preview=true;custom.start_map_first=true;custom.start_circle_map=false
+        custom.profiles=custom.profiles or {};custom.profiles.classic=custom.profiles.classic or {}
+        local t=custom.profiles.classic
+        for k,v in pairs({local_size=25,local_alpha=85,local_corner=3,center_player=true,local_corners=true,local_corner_radius=12,local_round=true,local_arc=false,local_lower=false,show_items=false,hidden_item_count=false,show_trade_markers=false,show_gift_markers=false,fog=true,fog_radius=3,fog_alpha=90,fog_complete=false,local_trail_color=5,local_trail_length=30,local_trail_size=80,local_trail_alpha=55}) do t[k]=v end
+        mode=1;mod.save:set("navigationSettings",custom);mod.save:set("mapMode",mode)
+      end
     end
   end
   mod.hooks:wrap("ui.start_menu.items", function(next, game, items)
@@ -1276,14 +2264,6 @@ local function navigation(mod)
         if custom.start_radar_hud==nil then custom.start_radar_hud=true end
         mod.save:set("navigationSettings",custom)
         flags.CLASSIC_PLUS_DEXNAV_INITIALIZED=true
-      end
-      if type(save.inventory)=="table" and save.inventory.TOWN_MAP then
-        save.inventory.TOWN_MAP=nil
-        if type(save.bagOrder)=="table" then
-          for i=#save.bagOrder,1,-1 do
-            if save.bagOrder[i]=="TOWN_MAP" then table.remove(save.bagOrder,i) end
-          end
-        end
       end
     end
     if custom.dexnav_enabled~=false and dexUnlocked[game.save] and dexOpen then
@@ -1357,12 +2337,30 @@ local function navigation(mod)
   end
   extraPages.fieldshortcuts={}
   addToggle(extraPages.fieldshortcuts,"A: FIELD HMs","shortcut_hm",true)
-  addToggle(extraPages.fieldshortcuts,"SELECT: BICYCLE","shortcut_bike",true)
-  extraPages.fieldshortcuts[#extraPages.fieldshortcuts+1]={"REGISTERED ITEMS","registereditems"}
+  addToggle(extraPages.fieldshortcuts,"HMs WITHOUT TEACHING","hm_without_teaching",true)
+  addNumber(extraPages.fieldshortcuts,"DIG MODE","field_dig_mode",1,0,2,1)
+  addNumber(extraPages.fieldshortcuts,"TELEPORT MODE","field_teleport_mode",1,0,2,1)
+  addToggle(extraPages.fieldshortcuts,"PERMANENT CUT TREES","permanent_cut",true)
+  extraPages.fieldshortcuts[#extraPages.fieldshortcuts+1]={"REGISTERED SHORTCUTS","registereditems"}
   extraPages.registereditems={}
+  for _,context in ipairs({"cave","surf","forest","dungeon","wildbattle","trainerbattle"}) do
+    local page="reg_"..context
+    extraPages.registereditems[#extraPages.registereditems+1]={context=="wildbattle" and "WILD BATTLE" or context=="trainerbattle" and "TRAINER BATTLE" or context:upper(),page}
+    extraPages[page]={}
+    local fight=context=="wildbattle" or context=="trainerbattle"
+    for _,key in ipairs(fight and {"up","down","left","right"} or {"up","down","left","right","a","b","x","y","l2","r2"}) do
+      local label=fight and key:upper().." (START MENU)" or ((key=="x" or key=="y" or key=="l2" or key=="r2") and key:upper().." (PAD)" or "SELECT + "..key:upper())
+      extraPages[page][#extraPages[page]+1]={label,"registered_"..context.."_"..key}
+    end
+  end
+  extraPages.registereditems[#extraPages.registereditems+1]={"OVERWORLD (DEFAULT)","reg_overworld"}
+  extraPages.reg_overworld={}
   for _,key in ipairs({"up","down","left","right","a","b"}) do
     -- string values in private navigation save, not integer global options.
-    extraPages.registereditems[#extraPages.registereditems+1]={"SELECT + "..key:upper(),"registered_"..key}
+    extraPages.reg_overworld[#extraPages.reg_overworld+1]={"SELECT + "..key:upper(),"registered_"..key}
+  end
+  for _,key in ipairs({"x","y","l2","r2"}) do
+    extraPages.reg_overworld[#extraPages.reg_overworld+1]={key:upper().." (PAD)","registered_"..key}
   end
   for _,p in ipairs({"local","world"}) do
     local rows={}; extraPages[p.."label"]=rows
@@ -1655,10 +2653,10 @@ local function navigation(mod)
     addToggle(nav,"DRAGON GRID",p.."_grid",false)
     addNumber(nav,"GRID SPACING (TILES)",p.."_grid_size",2,1,8,1)
     addNumber(nav,"GRID OPACITY",p.."_grid_alpha",38,0,100,5)
-    addToggle(nav,"ITEMFINDER MODE",p.."_itemfinder",false)
+    addToggle({},"ITEMFINDER MODE",p.."_itemfinder",false)
     addNumber(nav,"ITEMFINDER VIEW",p.."_itemfinder_view",0,0,2,1)
     addToggle(nav,"BAG ITEMFINDER TOGGLE",p.."_itemfinder_bag",true)
-    addToggle(nav,"FIRST 3 BAG SLOTS AUTO",p.."_itemfinder_first",true)
+    addToggle({},"FIRST 6 BAG SLOTS AUTO",p.."_itemfinder_first",false)
     addToggle(nav,"DISCOVERED EXITS ONLY",p.."_known_exits",false)
     addToggle(nav,"WAYPOINTS",p.."_waypoints",true)
     addToggle(nav,"HM STATUS",p.."_hm_status",false)
@@ -1687,6 +2685,10 @@ local function navigation(mod)
       e.default=90;defaults[e.key]=90
     elseif k=="local_arc_thickness" then e.default=60;defaults[e.key]=60 end
   end
+  schema[#schema+1]={key="new_player_style",label="NEW GAME AVATAR",type="choice",default="male",choices={{"MALE","male"},{"FEMALE","female"}}}
+  schema[#schema+1]={key="new_player_name",label="NEW GAME NAME SUGGESTION",type="choice",default="keep",choices={{"NATIVE","keep"},{"OHGRIMM","OHGRIMM"},{"RED","RED"},{"ASH","ASH"},{"VIOLA","VIOLA"},{"GREEN","GREEN"},{"LUNA","LUNA"},{"IRIS","IRIS"}}}
+  addToggle({}, "L2 / R2 MAP ZOOM","trigger_zoom",true)
+  addToggle({}, "SELECT + L / R MAP STYLE","shoulder_style",true)
   mod.options:define(schema)
   local profileKeys={}
   for _,entry in ipairs(schema) do
@@ -1889,8 +2891,15 @@ local function navigation(mod)
       custom.start_world_name_current=false
       custom.radar_attach_local=true;custom.radar_auto_size=false
       custom.profiles.dragon.local_size=65
-      startProfile().start_local_itemfinder_first=true
+      startProfile().start_local_itemfinder_first=false
       custom.previewFix2R19=true;mod.save:set("navigationSettings",custom)
+    end
+    if not custom.fix9ManualItemfinder then
+      -- Reset old active/automatic flags once, including inactive style profiles.
+      profile();startProfile()
+      for _,pr in pairs(custom.profiles) do if type(pr)=="table" then pr.local_itemfinder=false;pr.local_itemfinder_first=false end end
+      for _,pr in pairs(custom.startStyleProfiles) do if type(pr)=="table" then pr.start_local_itemfinder=false;pr.start_local_itemfinder_first=false end end
+      custom.fix9ManualItemfinder=true;mod.save:set("navigationSettings",custom)
     end
     if custom.previewFix2Render2 then return end
     startProfile()
@@ -2513,9 +3522,17 @@ local function navigation(mod)
     local id=tostring(pos.mapId):upper():gsub("[^A-Z0-9]","")
     local map=game.overworld and game.overworld.map
     local def=map and map.def
-    local darkArea=id:find("ROCKTUNNEL",1,true)~=nil or (def and def.dark==true)
+    local field=game.data and game.data.field
+    local native=field and field.darkMaps and field.darkMaps.maps
+    local darkArea=false
+    if type(native)=="table" then
+      for _,name in ipairs(native) do if name==pos.mapId then darkArea=true;break end end
+    else
+      darkArea=(id:find("ROCKTUNNEL",1,true)~=nil and not id:find("POKECENTER",1,true) and not id:find("GATE",1,true)) or (def and def.dark==true)
+    end
     if not darkArea then return false,nil end
     local ow=game.overworld or {}
+    if ow.map and ow.map.id==pos.mapId and type(ow.dark)=="boolean" then return true,not ow.dark end
     if type(ow.mapPalOffset)=="number" then return true,ow.mapPalOffset==0 end
     if type(ow.wMapPalOffset)=="number" then return true,ow.wMapPalOffset==0 end
     if type(ow.flashActive)=="boolean" then return true,ow.flashActive end
@@ -2673,8 +3690,8 @@ local function navigation(mod)
     local finderView=mapItemfinderView(itemfinderActive,dragon,opt("local_itemfinder_view"))
     local hiddenMode=finderView=="hidden"
     local finder=dragon and hiddenMode
-    local grid=dragon and (finder or value("local_grid"))
-    local autoSize=(value("local_size_auto") or (preview and not dragon and itemfinderActive)) and not finder
+    local grid=itemfinderActive or (dragon and value("local_grid"))
+    local autoSize=value("local_size_auto") and not finder
     local adaptive=zm==1 and not finder
     local centered=(finder or value("center_player")) and type(pos.x)=="number" and type(pos.y)=="number"
     -- Only uncentered, proportionate large maps receive a full-area overview.
@@ -2778,7 +3795,7 @@ local function navigation(mod)
     local function drawGrid()
       if not grid then return end
       local gap=math.max(1,opt("local_grid_size"))
-      local alpha=a*opt("local_grid_alpha")/100
+      local alpha=a*math.max(itemfinderActive and 45 or 0,opt("local_grid_alpha"))/100
       color({.27,.85,.38},alpha);g.setLineWidth(math.max(.6,math.min(sx,sy)*.045))
       local stepX,stepY=sx*gap,sy*gap
       local startX=bx+((cx-bx)%stepX);local startY=by+((cy-by)%stepY)
@@ -3216,7 +4233,7 @@ local function navigation(mod)
         if hiddenCoins>0 and not bagHas(game,"COIN_CASE") then parts[#parts+1]="NEED COIN CASE" end
       end
       if value("local_hm_status") then
-        local ready={}; for _,hm in ipairs({"cut","strength","surf","flash"}) do if fieldActions and fieldActions[hm] then ready[#ready+1]=hm:upper() end end
+        local ready={}; for _,hm in ipairs({"cut","strength","surf","flash","dig","teleport"}) do if fieldActions and fieldActions[hm] then ready[#ready+1]=hm:upper() end end
         if #ready>0 then parts[#parts+1]="READY: "..table.concat(ready,"/") end
       end
       if value("local_rope_count") then
@@ -3276,11 +4293,12 @@ local function navigation(mod)
     local good=pcall(function() nativePaletteShader:send("shades",c[1],c[2],c[3],c[4]) end)
     return good and nativePaletteShader or nil
   end
-  local playerArt,playerData
+  local playerArt,playerData,playerWalk
   local function playerMarker(game)
-    if townMapViewer and townMapViewer.game==game and townMapViewer.playerSheet then return townMapViewer.playerSheet,townMapViewer.playerQuad end
-    if playerData==game.data then return playerArt and playerArt.img,playerArt and playerArt.quad end
-    playerData=game.data;playerArt=nil
+    local walk=game.data and game.data.field and game.data.field.playerSprites and game.data.field.playerSprites.walk
+    if townMapViewer and townMapViewer.game==game and townMapViewer.playerSheet and (walk=="SPRITE_RED" or walk==nil) then return townMapViewer.playerSheet,townMapViewer.playerQuad end
+    if playerData==game.data and playerWalk==walk then return playerArt and playerArt.img,playerArt and playerArt.quad end
+    playerData=game.data;playerWalk=walk;playerArt=nil
     local ok,img,quad=pcall(function()
       local fx=require("src.render.PaletteFX");local sr=require("src.render.SpriteRenderer")
       local f=game.data.field or {};local sp=f.playerSprites or {};local sprites=game.data.sprites or {}
@@ -3546,7 +4564,7 @@ local function navigation(mod)
     if W/H<1.5 then return end
     local radarVisible=value("start_radar_hud") and dexUnlocked[game.save]
     local sidebar=radarVisible and W*opt("start_radar_column_width")/100 or 0
-    local localFirst=(custom.start_preview_mode==1) or (value("start_local_itemfinder_first") and bagPassiveHas(game,"ITEMFINDER"))
+    local localFirst=(custom.start_preview_mode==1) or mapItemfinderActive(game,value("start_local_itemfinder"),value("start_local_itemfinder_first"))
     local showLocal=(previewLocal ~= localFirst)
     local p=showLocal and "local" or "world"
     previewScope=p; previewHeight=H
@@ -3795,7 +4813,11 @@ local function navigation(mod)
   table.insert(pages.main,1,{"MENU SIZE","menu_layout",0,2,1})
   table.insert(pages.main,2,{"GLOBAL BORDERS","globalborders"})
   table.insert(pages.main,3,{"FIELD SHORTCUTS","fieldshortcuts"})
+  table.insert(pages.main,4,{"LANGUAGE","cp_language"})
+  table.insert(pages.overworldpage,5,{"L2 / R2 MAP ZOOM","trigger_zoom"})
+  table.insert(pages.overworldpage,6,{"SELECT + L / R MAP STYLE","shoulder_style"})
   pages.globalborders={{"LINK ALL BORDERS","link_borders"},{"OPACITY","border_alpha",0,100,5},{"THICKNESS / SIZE","border_size",50,160,5}}
+  local advancedUnlocked,advancedView=false,false
   local advancedParents={localadvanced="localmap",worldadvanced="worldmap",startlocaladvanced="startlocalpage",startworldadvanced="startworldpage",radaradvanced="radarpage",startradaradvanced="startradarconfig",startmenuadvanced="startmenupage"}
   for adv,parent in pairs(advancedParents) do
     local basic,advanced={},{}
@@ -3874,6 +4896,9 @@ local function navigation(mod)
       local k=r[2]
       local dragon=value(page:match("^start") and "start_circle_map" or "circle_map")
       local show=true
+      if not (advancedUnlocked and advancedView) then
+        if advancedParents[k] or k=="radar_secret" or k=="customize_menu" or k=="globalborders" or k=="reset" or k=="reset_page" or k=="quick_mode" or k=="quickpage" or k=="allsettings" or k=="unlock_help" or k:match("^quickitem:") or k:match("markerpage$") or k:match("worldmarkers$") or k:match("labelpage$") then show=false end
+      end
       if borderControl(k) and value("link_borders") then show=false end
       -- Customize controls the main menu itself; never hide the recovery entry.
       if not compactPages[page] and page~="customize_menu" and page~="quickpage" and k~="menu_layout" and k~="globalborders" and k~="customize_menu" and k~="reset" and k~="reset_page" and custom.menuHidden and custom.menuHidden[page=="fullmain" and "main" or page] and custom.menuHidden[page=="fullmain" and "main" or page][k] then show=false end
@@ -3947,10 +4972,10 @@ local function navigation(mod)
       local_grid="Dragon only: show the radar grid.",
       local_grid_size="Dragon grid spacing in map cells; smaller means denser grid.",
       local_grid_alpha="Independent grid opacity.",
-      local_itemfinder="Requires Itemfinder in the Bag. Activates the selected Itemfinder View; the area counters do not require activation.",
+      local_itemfinder="Requires actual use of the Itemfinder in the Bag. Area counters do not require activation.",
       local_itemfinder_view="AUTO: Ground in Classic, Hidden in Dragon. GROUND: show uncollected visible items on the normal map. HIDDEN: dark map with pulsing hidden items and coins only.",
-      local_itemfinder_bag="Use the native Itemfinder in the Bag: GROUND > HIDDEN > OFF when manual; GROUND <-> HIDDEN when auto-active. Selected profiles with this shortcut enabled follow the same view. Native item use is retained.",
-      local_itemfinder_first="Automatically activates Itemfinder in the first three physical Bag slots. Use it from the Bag to switch views; below slot 3, the manual cycle also includes OFF.",
+      local_itemfinder_bag="Use the native Itemfinder in the Bag: GROUND > HIDDEN > OFF. Bag position cannot activate it. Selected profiles with this shortcut enabled follow the same view. Native item use is retained.",
+      local_itemfinder_first="Automatic activation is disabled. Use the actual Itemfinder to enable or cycle its view.",
       local_size_auto="AUTO crops the manual range to the map extent; FIXED keeps the chosen manual tile span. Adaptive range and CENTER PLAYER are independent; SIZE limits the complete HUD.",
       world_zoom="Zoom the visible World Map in the Start menu.",
       quickrestore="Restore the default menu order.",allsettings="Open all map and radar settings.",
@@ -3989,7 +5014,7 @@ local function navigation(mod)
       radar_hud="Show or hide the encounter radar HUD in this display environment.",
       radar_padding="Adjust the internal margins around radar text and percentages.",
       radar_round="Round the corners of the radar background.",
-      start_preview_mode="Choose the initial map in START, or OFF. Itemfinder in bag slots 1-3 opens Local automatically when FIRST 3 BAG SLOTS AUTO is enabled. LEFT / RIGHT switches maps.",
+      start_preview_mode="Choose the initial map in START, or OFF. Using Itemfinder opens the configured Local preview. LEFT / RIGHT switches maps.",
       circle_map="CLASSIC uses a rectangular local map. DRAGON uses a circular map. Each style keeps its own settings.",
       fixed_map_size="Keep a fixed local viewport instead of cropping to the map extent.",
       local_fixed_size="Keep a fixed local viewport; unlocks the preview zoom and centering controls.",
@@ -4009,8 +5034,13 @@ local function navigation(mod)
       radar_terrain_color="Intensity of the distinct colors for grass, caves, indoor encounters, surf and fishing rods. 0 uses a neutral background.",
       radar_secret="Hide names of unseen species; portraits remain black silhouettes.",
       shortcut_hm="A in front of native cut trees, water or movable boulders opens a YES/NO prompt, only when the HM is usable.",
-      shortcut_bike="SELECT on foot/bike outdoors with Bicycle in Bag slots 1-3 toggles it exclusively. Indoors or where biking is unavailable, SELECT behaves normally. SELECT on ITEM in START still works.",
-      search_enabled="Controls R25 Party affinity. Compatible Items Edition owns the first three Bag slots independently. Without Items, the legacy stone effects remain. BASE > EFFECTIVE odds.",
+      cp_language="Switch English / Brazilian Portuguese for new CP menus. Legacy game text stays unchanged.",
+      hm_without_teaching="Use HMs in the Bag OR item PC with a compatible party member and the required badge, without teaching the move.",
+      field_dig_mode="CLASSIC: learned move. TM REQUIRED: owned TM in Bag/PC + compatible member. FREE: compatible member. Learned moves always work; map restrictions remain.",
+      field_teleport_mode="CLASSIC: learned move. TM REQUIRED: owned TM in Bag/PC + compatible member. FREE: compatible member. Learned moves always work; map restrictions remain.",
+      trigger_zoom="L2 zooms out, R2 zooms in. Manual range and fixed size. While enabled, zoom has priority over registered L2/R2 actions.",
+      permanent_cut="Outdoor trees you cut remain removed in this save. Grass and Gym plants still follow native behavior.",
+      search_enabled="Controls R25 Party affinity. Compatible Items Edition owns the first six Bag slots independently. Without Items, the legacy stone effects remain. BASE > EFFECTIVE odds.",
       radar_auto_size="Automatically scale radar text within the available area. The panel always contracts to its displayed rows, even with AUTO SIZE off.",
       radar_row_spacing="Extra vertical spacing between radar lines.",
       local_terrain_mode="LEGACY keeps the previous palette. SOFT and VIVID enhance verified water and grass colors and area shading.",
@@ -4078,10 +5108,11 @@ local function navigation(mod)
       {"^radar_rank_","Choose the order of this encounter category in the radar."},
       {"^radar_show_","Show or hide this encounter category in the radar."},
       {"^show_","Show or hide the selected map feature or marker."},
-      {"^registered_","LEFT / RIGHT or A cycles owned Bag items. NONE clears. Hold SELECT plus the key, then release. Native field use; other items use the native Bag USE action (target prompts retained)."},
+      {"^registered_","LEFT/RIGHT or A cycles owned items and field menus. INHERIT uses Overworld; NONE disables. Battle slots accept items only; native Bag confirms use."},
       {"^quickitem:","A toggles visibility; LEFT / RIGHT changes menu order."},
     }
     for _,item in ipairs(patterns) do if key:match(item[1]) then return item[2] end end
+    if row[2]=="unlock_help" then return "IN MOD SETTINGS: UP UP DOWN DOWN SELECT. Repeat to lock. All installed advanced module settings are grouped together." end
     if pages[row[2]] or row[2]=="local" or row[2]=="world" then return "Open "..row[1].." to view its settings. B returns to this menu." end
     if toggles[row[2]]~=nil then return "Enable or disable "..row[1].." for the current component. Other profiles keep their own values." end
     if row[3] then return "Adjust "..row[1].." from "..row[3].." to "..row[4].." using LEFT / RIGHT." end
@@ -4092,12 +5123,13 @@ local function navigation(mod)
     mod.save:set("mapMode",mode)
     mod.save:set("minimap",mode~=0)
   end
-  openSettings=function(game,page,fromDexNav)
+  openSettings=function(game,page,fromDexNav,fromAdvanced)
     loadPreference(game)
     if settings then return end
+    advancedView=advancedUnlocked and fromAdvanced==true
     local state={isMenu=true,isOpaque=false,page=page or "main",index=1,root=page or "main",fromDexNav=fromDexNav==true,history={}}
     function state:draw() end
-    function state:exit() if settings==self then settings=nil end end
+    function state:exit() if settings==self then settings=nil;advancedView=false end end
     function state:update(dt)
       local input=game.input
       local rows=visibleRows(self.page); self.index=math.max(1,math.min(self.index,#rows))
@@ -4132,9 +5164,16 @@ local function navigation(mod)
       local d=input:wasPressed("left") and -1 or (input:wasPressed("right") and 1 or 0)
       local a=input:wasPressed("a")
       if d==0 and not a then return end
-      if k:match("^registered_") and self.page=="registereditems" then
-        local choices=Field22.registerable(game);local index=1
-        for i,r in ipairs(choices) do if r.id==custom[k] then index=i;break end end
+      if k=="unlock_help" and a then self.help={title="ADVANCED / SPOILERS",text=helpFor(r)};return
+      elseif k=="cp_language" then
+        custom.cp_language=custom.cp_language=="en" and "pt" or "en";cpPortuguese=custom.cp_language=="pt"
+        game.cpEditionBridgeV1=game.cpEditionBridgeV1 or {};game.cpEditionBridgeV1.language=custom.cp_language;persist()
+      elseif k:match("^registered_") and (self.page=="registereditems" or self.page:match("^reg_")) then
+        local choices=Field22.registerable(game,self.page~="reg_wildbattle" and self.page~="reg_trainerbattle");local index=1
+        if self.page~="reg_overworld" and self.page~="reg_wildbattle" and self.page~="reg_trainerbattle" then
+          choices[1]={id="",label="INHERIT"};table.insert(choices,2,{id="@NONE",label="NONE"})
+        end
+        for i,r in ipairs(choices) do if (r.id or "")==(custom[k] or "") then index=i;break end end
         local selected=choices[(index-1+(d~=0 and d or 1))%#choices+1]
         put(k,selected.id or "")
       elseif k:match("^quickitem:") and self.page=="customize_menu" then
@@ -4189,6 +5228,8 @@ local function navigation(mod)
       elseif k:match("^frame_mode:") then
         local p=k:sub(12); local n,dragon=frameMode(p); setFrameMode(p,(n+(d~=0 and d or 1))%3,dragon)
       elseif k:match("_itemfinder_view$") then
+        put(k,(opt(k)+(d~=0 and d or 1))%3)
+      elseif k=="field_dig_mode" or k=="field_teleport_mode" then
         put(k,(opt(k)+(d~=0 and d or 1))%3)
       elseif k=="zoom_mode" or k=="start_zoom_mode" then
         put(k,(opt(k)+1)%2)
@@ -4256,7 +5297,7 @@ local function navigation(mod)
       title=prefix.." > "..kind.." > "..(settings.page:match("framepage$") and "FRAME" or settings.page:match("toplabel$") and "TOP LABEL" or "BOTTOM LABEL")
     end
     if settings.page=="customize_menu" then title="CUSTOMIZE > "..tostring(settings.customTarget or "MAIN"):upper() end
-    if settings.page=="main" or settings.page=="fullmain" then title="MAP SETTINGS - FIX 2 R34" end
+    if settings.page=="main" or settings.page=="fullmain" then title="MAP SETTINGS - FIX 9" end
     if advancedParents[settings.page] then
       local env=settings.page:match("^start") and "START" or "OVERWORLD"
       local kind=settings.page:find("radar",1,true) and "RADAR" or (settings.page:find("world",1,true) and "WORLD" or (settings.page:find("local",1,true) and "LOCAL" or "MENU"))
@@ -4270,15 +5311,18 @@ local function navigation(mod)
       local r=rows[i]; local yy=28+(i-first)*20; local k=r[2]; local v=""
       if k:match("^registered_") then
         local id=custom[k]
-        v=id and id~="" and tostring(id):gsub("_"," ") or "NONE"
+        v=Field22.registrationLabel(id) or (id=="@NONE" and cpLabel("NONE") or id and id~="" and tostring(id):gsub("_"," ") or (settings.page=="reg_cave" or settings.page=="reg_surf" or settings.page=="reg_forest" or settings.page=="reg_dungeon") and cpLabel("INHERIT") or cpLabel("NONE"))
       elseif k=="start_preview_mode" then v=({"OFF","LOCAL","WORLD"})[(custom.start_preview_mode or 0)+1]
       elseif k=="quick_mode" then v=quickConfig().active and "ON" or "OFF"
       elseif k:match("^quickitem:") then
         local key=k:sub(11); local target=settings.customTarget or "main"
         v=custom.menuHidden and custom.menuHidden[target] and custom.menuHidden[target][key] and "OFF" or "ON"
       elseif k:match("^frame_mode:") then local n,dragon=frameMode(k:sub(12)); v=({"NONE",dragon and "FULL RING" or "FULL SQUARE","ARC"})[n+1]
+      elseif k=="unlock_help" then v=advancedUnlocked and "UNLOCKED" or "LOCKED"
+      elseif k=="cp_language" then v=custom.cp_language~="en" and "PT-BR" or "ENGLISH"
       elseif k=="circle_map" or k=="start_circle_map" then v=value(k) and "DRAGON" or "CLASSIC"
       elseif k=="mode" then v=modes[mode+1]
+      elseif k=="field_dig_mode" or k=="field_teleport_mode" then v=({"CLASSIC","TM REQUIRED","FREE"})[opt(k)+1] or "TM REQUIRED"
       elseif k=="zoom_mode" or k=="start_zoom_mode" then v=({"MANUAL","ADAPTIVE"})[opt(k)+1] or "ADAPTIVE"
       elseif k:match("_art_style$") then v=({"EXPLORATION","TOWN MAP"})[opt(k)+1]
       elseif k:match("_trail_style$") then v=({"DOTS","FOOTSTEPS"})[opt(k)+1]
@@ -4302,14 +5346,21 @@ local function navigation(mod)
       elseif r[3] then v=tostring(opt(k)).."%"
       elseif toggles[k]~=nil then v=value(k) and "ON" or "OFF" end
       if i==settings.index then menuColor(g,menuTheme.selected); g.rectangle("fill",4,yy-2,mw-8,19) end
+      if not k:match("^registered_") then v=cpLabel(v) end
       local vs=math.min(1,math.min(110,mw*.37)/math.max(1,f:getWidth(v)),16/math.max(1,f:getHeight()))
       local vw=f:getWidth(v)*vs
-      menuText(g,(i==settings.index and "> " or "  ")..r[1],8,yy,math.max(1,mw-26-vw),16,menuTheme.ink)
+      menuText(g,(i==settings.index and "> " or "  ")..cpLabel(r[1]),8,yy,math.max(1,mw-26-vw),16,menuTheme.ink)
       menuText(g,v,mw-10-vw,yy,math.max(1,vw),16,menuTheme.ink,vs)
     end
     g.pop()
     if settings.help then
-      local text=settings.help.text; local lines={}; local line=""
+      local text=settings.help.text; if cpPortuguese then
+        if settings.help.title=="DIG MODE" or settings.help.title=="TELEPORT MODE" then text="CLASSIC: GOLPE APRENDIDO. EXIGE TM: TM NA BAG OU PC E POKEMON COMPATIVEL. LIVRE: POKEMON COMPATIVEL. GOLPES APRENDIDOS CONTINUAM VALIDOS. RESTRICOES DO MAPA PERMANECEM."
+        elseif settings.help.title=="L2 / R2 MAP ZOOM" then text="L2 AFASTA, R2 APROXIMA. ATIVA ZOOM MANUAL E TAMANHO FIXO. DESLIGUE PARA USAR ATALHOS REGISTRADOS NOS GATILHOS."
+        elseif settings.page:match("^reg_") then text="ESQ/DIR OU A: ESCOLHA ITEM, MENU, DIG OU TELEPORT. HERDAR USA MAPA EXTERNO. NENHUM DESATIVA. BATALHA USA APENAS ITENS. SAIA AO CAMPO PARA USAR O ATALHO."
+        elseif settings.help.title=="ADVANCED / SPOILERS" or settings.help.title=="ADVANCED SETTINGS" then text="NA TELA CONFIG. DO MOD, PRESSIONE CIMA CIMA BAIXO BAIXO SELECT. REPITA PARA BLOQUEAR."
+        else text="CONFIGURACAO: "..cpLabel(settings.help.title)..". USE ESQ/DIR PARA AJUSTAR, A PARA ABRIR E B PARA VOLTAR." end
+      end; local lines={}; local line=""
       local xx,yy,ww,hh,ss=menuViewport(vp,opt("menu_layout"),5)
       for word in text:gmatch("%S+") do
         local candidate=line=="" and word or line.." "..word
@@ -4341,14 +5392,15 @@ local function navigation(mod)
         if pos then g.push("all"); local ok,err=pcall(previewMap,game,vp,pos); previewScope=nil; previewHeight=nil; g.pop(); if not ok and not renderError then renderError=true; mod.log:warn("START preview: %s",tostring(err)) end end
       end
       local row=top and top.items and top.items[top.index]
-      local bikeHint=value("shortcut_bike") and Field22.bikeAvailable(game,top)
+      local pocketBridge=game.cpEditionBridgeV1 and game.cpEditionBridgeV1.items
+      local passiveHint=pocketBridge and pocketBridge.pockets and top and top.startCloses and row and normLabel(row.label)=="ITEM"
       local radarHint=top and top.startCloses and row and normLabel(row.label)=="DEXNAV" and hasTownMap(game)
-      if radarHint or bikeHint then
+      if radarHint or passiveHint then
         local W,H=vp.width or vp.gameWidth,vp.height or vp.gameHeight
-        local f=g.getFont();local label=bikeHint and (game.save.onBike and "SELECT: BIKE OFF" or "SELECT: BICYCLE") or "SELECT: POKE RADAR"
+        local f=g.getFont();local label=passiveHint and "SELECT: PASSIVES" or "SELECT: POKE RADAR"
         local sc=math.min(H*.025/f:getHeight(),W*.40/math.max(1,f:getWidth(label)))
         local ww,hh=f:getWidth(label)*sc+H*.022,f:getHeight()*sc+H*.012
-        local xx,yy=(W-ww)/2,H-hh-H*.055
+        local xx,yy=(W-ww)/2,radarHint and H*.025 or H-hh-H*.055
         g.push("all");menuColor(g,menuTheme.band,.90);g.rectangle("fill",xx,yy,ww,hh,H*.008)
         menuColor(g,menuTheme.text,.95);g.print(label,xx+H*.011,yy+H*.006,0,sc,sc);g.pop()
       end
@@ -4377,11 +5429,9 @@ local function navigation(mod)
     if not battle and id=="ITEMFINDER" and bagHas(game,"ITEMFINDER") then
       loadPreference(game)
       local op,sp=profile(),startProfile()
-      local passive=bagPassiveHas(game,"ITEMFINDER")
       local useOver=op.local_itemfinder_bag~=false
       local useStart=sp.start_local_itemfinder_bag~=false
-      local overAuto=passive and op.local_itemfinder_first~=false
-      local startAuto=passive and sp.start_local_itemfinder_first~=false
+      local overAuto,startAuto=false,false
       if useOver or useStart then
         -- Use the selected Overworld profile as the reference, or START if
         -- the Overworld shortcut is disabled. Explicit view selections are
@@ -4406,12 +5456,45 @@ local function navigation(mod)
         end
         if useOver then apply(op,"",overAuto) end
         if useStart then apply(sp,"start_",startAuto) end
+        if chosen~="off" then
+          if useOver then
+            if mode==0 then mode=1 elseif mode==2 then mode=3 end
+          end
+          if useStart then
+            custom.start_preview_mode=1;custom.start_preview=true;custom.start_map_first=true
+            previewLocal=false
+          end
+        end
         persist()
       end
     end
     return next(game,battle,id,target,...)
   end)
-  return function(game,k) loadPreference(game); return value(k) end, openSettings, function(game,k,v) loadPreference(game); put(k,v); persist() end
+  Field22.mapZoom=function(game,button,probe)
+    loadPreference(game)
+    if not value("trigger_zoom") or not hasTownMap(game) then return false end
+    local top=game.stack:top()
+    local start=top~=game.overworld and top and top.startCloses and top.items
+    if start then
+      if not value("start_preview") or not dexUnlocked[game.save] then return false end
+      local localFirst=custom.start_preview_mode==1 or mapItemfinderActive(game,value("start_local_itemfinder"),value("start_local_itemfinder_first"))
+      if previewLocal==localFirst then return false end
+    elseif top~=game.overworld or (mode~=1 and mode~=3) then return false end
+    if probe then return true end
+    local id=tostring(game.overworld and game.overworld.map and game.overworld.map.id or ""):lower():gsub("[^a-z0-9]","")
+    local indoor=not (id:match("city$") or id:match("town$") or id:match("route%d+$") or id:find("forest") or id:find("cave") or id:find("mtmoon") or id:find("rocktunnel") or id:find("victoryroad") or id:find("seafoam"))
+    local prefix=start and "start_" or ""
+    local k=prefix..(indoor and "zoom_indoor" or "zoom_tiles")
+    -- Auto-size crops to the whole map and can make trigger changes invisible.
+    -- A manual trigger explicitly switches to a fixed viewport and manual range.
+    put(prefix.."zoom_mode",0);put(prefix.."local_size_auto",false)
+    put(k,clamp(opt(k)+(button=="triggerleft" and 2 or -2),8,48));persist();return true
+  end
+  Field22.mapStyle=function(game,dragon)
+    loadPreference(game);if not value("shoulder_style") or (mode~=1 and mode~=3) or not hasTownMap(game) then return false end
+    custom.circle_map=dragon;persist();return true
+  end
+  return function(game,k) loadPreference(game); return value(k) end, openSettings, function(game,k,v) loadPreference(game); put(k,v); persist() end, function(v) if type(v)=="boolean" then advancedUnlocked=v;if not v then advancedView=false end end;return advancedUnlocked end
 end
 
 -- R21: conditional encounter weights. The native roll always decides whether
@@ -4450,7 +5533,7 @@ do
     local p=game.save.party or {};local b=Search21.bag(game)
     local items=Search21.items(game)
     local sig=items and items.signature(game) or ""
-    return table.concat({tostring(pref(game,"search_enabled")),p[1] and p[1].species or "",p[2] and p[2].species or "",p[3] and p[3].species or "",b[1] or "",b[2] or "",b[3] or "",sig},"|")
+    return table.concat({tostring(pref(game,"search_enabled")),p[1] and p[1].species or "",p[2] and p[2].species or "",p[3] and p[3].species or "",b[1] or "",b[2] or "",b[3] or "",b[4] or "",b[5] or "",b[6] or "",sig},"|")
   end
   local function types(d)
     local out={};for _,t in pairs(d and d.types or {}) do if type(t)=="string" then out[t:upper()]=true end end;return out
@@ -4460,7 +5543,7 @@ do
   function Search21.fishingPool(game,rod,map,raw)
     local id=type(map)=="table" and (map.id or map.mapId or (map.def and map.def.id)) or map
     if type(id)~="string" then id=game.overworld and game.overworld.map and game.overworld.map.id end
-    if rod~="OLD_ROD" or not (id=="VIRIDIAN_CITY" or id=="ROUTE_6" or id=="ROUTE_25")
+    if rod~="OLD_ROD" or not (id=="VIRIDIAN_CITY" or id=="ROUTE_6" or id=="ROUTE_25" or id=="CELADON_CITY" or id=="ROUTE_22")
       or not (game.data.pokemon and game.data.pokemon.POLIWAG)
       or type(raw)~="table" or #raw==0 then return raw,false end
     local out={};local present=false
@@ -4492,7 +5575,7 @@ do
     local items=Search21.items(game)
     if #rows==0 or (not enabled and not items) then return rows,false end
     local mons=game.data.pokemon or {};local p=game.save.party or {};local bag=Search21.bag(game)
-    local leads={};if enabled then for i=1,3 do if p[i] and mons[p[i].species] then leads[#leads+1]={id=p[i].species,types=types(mons[p[i].species])} end end end
+    local leads={};if enabled then for i=1,(cpViola and 1 or 3) do if p[i] and mons[p[i].species] then leads[#leads+1]={id=p[i].species,types=types(mons[p[i].species])} end end end
     -- Keep R25 Party tuning and identical-leader bonus intact. Compatible
     -- Items owns ALL bag effects; never apply the legacy stone bonus twice.
     if not enabled or items then bag={} end
@@ -4500,7 +5583,7 @@ do
       local d=mons[r.species];local t=types(d);local m=1
       for _,lead in ipairs(leads) do
         local n=0;for typ in pairs(lead.types) do if t[typ] then n=n+1 end end
-        if r.species==lead.id then m=m*4 elseif n>0 then m=m*(1+n) end
+        if r.species==lead.id then m=m*(cpViola and 1.75 or 4) elseif n>0 then m=m*(cpViola and (n>=2 and 1.3 or 1.15) or (1+n)) end
       end
       for _,id in ipairs(bag) do
         if stones[id] and t[stones[id]] then m=m*2
@@ -4578,6 +5661,7 @@ do
       local enc=next(rod,map,pool)
       if not game or not game.save then return enc end
       local items=Search21.items(game)
+      if items and items.rescueFishing then enc=items.rescueFishing(game,enc,pool,love.math.random) end
       if enc then
         local raw=type(pool)=="table" and #pool>0 and pool or (rod=="OLD_ROD" and {enc} or {})
         local extended;raw,extended=Search21.fishingPool(game,rod,map,raw)
@@ -4592,22 +5676,109 @@ do
   end
 end
 local function swapRodRewards21(mod)
-  local function patch(map,key,rod)
-    local name=rod:gsub("_"," ")
-    local flag="EVENT_GOT_"..rod
-    local rows={
-      {"face_player"},{"check_flag",flag},{"jump_if_true","already"},
-      {"check_item",rod},{"jump_if_true","owned"},
-      {"ask","Would you like a "..name.."?"},{"jump_if_false","refused"},
-      {"give_item",rod,1,false,"Make some room in your BAG first.","Get_Item1"},
-      {"label","owned"},{"set_flag",flag},{"show_text","The "..name.." is yours. Enjoy fishing!"},{"jump","end"},
-      {"label","refused"},{"show_text","Come back if you change your mind."},{"jump","end"},
-      {"label","already"},{"show_text","Enjoy your "..name.."!"}
-    }
-    mod.content.map_scripts:register(map,{talk={[key]=rows}})
+  -- Runtime NPCs use native map cells and the original item definitions.
+  -- Existing saves preserve their rods, HMs and received flags.
+  local active,relocatedSprite,fishingSprite
+  local retries=setmetatable({},{__mode="k"})
+  local patched=setmetatable({},{__mode="k"})
+  local oldKey="CP_EXP_ROUTE22_OLD_ROD"
+  local flashKey="CP_EXP_MTMOON_FLASH_AIDE"
+  local function say(g,msg)
+    local ok,Box=pcall(require,"src.render.TextBox")
+    if ok and Box.new then g.stack:push(Box.new(g,msg)) end
   end
-  patch("ROUTE_12_SUPER_ROD_HOUSE","TEXT_ROUTE12SUPERRODHOUSE_FISHING_GURU","GOOD_ROD")
-  patch("FUCHSIA_GOOD_ROD_HOUSE","TEXT_FUCHSIAGOODRODHOUSE_FISHING_GURU","SUPER_ROD")
+  local function ready(g)
+    if not g or not g.data then return end
+    active=g
+    if patched[g.data] or not g.data.maps then return end
+    patched[g.data]=true
+    local fishHouse=g.data.maps.VERMILION_OLD_ROD_HOUSE
+    for _,o in ipairs(fishHouse and fishHouse.objects or {}) do if o.text=="TEXT_VERMILIONOLDRODHOUSE_FISHING_GURU" then fishingSprite=o.sprite end end
+    local source=g.data.maps.ROUTE_2_GATE
+    for _,o in ipairs(source and source.objects or {}) do
+      if o.text=="TEXT_ROUTE2GATE_OAKS_AIDE" then
+        relocatedSprite=o.sprite;o.hidden=true
+      end
+    end
+  end
+  local function grant(g,id,flag,success,already,stackable)
+    local save=g.save;save.flags=save.flags or {}
+    if save.flags[flag] or (not stackable and nativeItemOwned(save,id)) then
+      save.flags[flag]=true;say(g,already or "Enjoy your "..id:gsub("_"," ").."!");return
+    end
+    if not (g.data.items and g.data.items[id]) then say(g,"This reward requires Items Edition.");return end
+    local ok,Bag=pcall(require,"src.inventory.Bag")
+    if ok and Bag.add and Bag.add(save,id,1,g.data) then
+      save.flags[flag]=true;say(g,success)
+    else say(g,"Make room in your BAG first.") end
+  end
+  local function spawn(g)
+    local ow=g.overworld;local map=ow and ow.map
+    if not map or not mod.world or not mod.world.spawnNpc or not g.data.sprites then return end
+    local key,sprites,predicate
+    if map.id=="ROUTE_22" then
+      key=oldKey;sprites={fishingSprite or "SPRITE_FISHER","SPRITE_FISHER","SPRITE_FISHING_GURU","SPRITE_FISHING_GURU1"}
+      predicate=function(m,x,y)
+        if not m.isWaterCell then return false end
+        for _,d in ipairs({{1,0},{-1,0},{0,1},{0,-1},{2,0},{-2,0},{0,2},{0,-2}}) do
+          if m:isWaterCell(x+d[1],y+d[2]) then return true end
+        end
+        return false
+      end
+    elseif map.id=="MT_MOON_POKECENTER" then
+      key=flashKey;sprites={relocatedSprite or "SPRITE_OAK_AIDE","SPRITE_SCIENTIST","SPRITE_OAK_AIDE"}
+    else return end
+    for _,o in ipairs(map.def.objects or {}) do if o.text==key then return end end
+    for _,n in ipairs(ow.npcs or {}) do if n.def and n.def.text==key then return end end
+    if ow.player and ow.player.moving or ow.runner and ow.runner.isRunning and ow.runner:isRunning() then return end
+    if (retries[map] or 0)>0 then retries[map]=retries[map]-1;return end
+    retries[map]=60
+    local sprite
+    for _,id in ipairs(sprites) do if g.data.sprites[id] then sprite=id;break end end
+    if not sprite then return end
+    local x,y=R35.safeCell(ow,predicate)
+    if not x then return end
+    local npc=mod.world:spawnNpc(map.id,{x=x,y=y,sprite=sprite,movement="STAY",range="DOWN",text=key,passable=false})
+    if npc and mod.world.npc then local h=mod.world:npc(map.id,npc);if h and h.setPassable then h:setPassable(false) end end
+  end
+  mod.events:on("game.ready",function(ev)ready(ev and ev.game)end)
+  mod.hooks:wrap("input.step",function(next,g,dt)
+    ready(g)
+    if g and g.save and g.stack and g.overworld and g.stack:top()==g.overworld then spawn(g) end
+    return next(g,dt)
+  end)
+  mod.hooks:wrap("world.talk",function(next,ow,target)
+    local g=active;local map=ow and ow.map;local key=target and target.def and target.def.text
+    if not g or not g.save or not map or not key then return next(ow,target) end
+    local save=g.save;save.flags=save.flags or {};local f=save.flags
+    if key==oldKey and map.id=="ROUTE_22" then
+      grant(g,"OLD_ROD","EVENT_GOT_OLD_ROD","Take this OLD ROD! Try fishing in this pond.");return
+    elseif key=="TEXT_VERMILIONOLDRODHOUSE_FISHING_GURU" and map.id=="VERMILION_OLD_ROD_HOUSE" then
+      grant(g,"GOOD_ROD","EVENT_GOT_GOOD_ROD","Take this GOOD ROD! You can hook even more POKEMON.");return
+    elseif key=="TEXT_FUCHSIAGOODRODHOUSE_FISHING_GURU" and map.id=="FUCHSIA_GOOD_ROD_HOUSE" then
+      say(g,"Try the SECRET HOUSE in the SAFARI ZONE for the SUPER ROD.");return
+    elseif key=="TEXT_SAFARIZONESECRETHOUSE_FISHING_GURU" and map.id=="SAFARI_ZONE_SECRET_HOUSE" then
+      if f.EVENT_GOT_HM03 or nativeItemOwned(save,"HM_SURF") then
+        grant(g,"SUPER_ROD","EVENT_GOT_SUPER_ROD","You made it all the way here! Take this SUPER ROD.");return
+      end
+      return next(ow,target) -- first preserve the native SURF reward
+    elseif key=="TEXT_ROUTE12SUPERRODHOUSE_FISHING_GURU" and map.id=="ROUTE_12_SUPER_ROD_HOUSE" then
+      if (f.EVENT_GOT_OLD_ROD or nativeItemOwned(save,"OLD_ROD")) and (f.EVENT_GOT_GOOD_ROD or nativeItemOwned(save,"GOOD_ROD")) then
+        grant(g,"GOLD_BOTTLE_CAP","CLASSIC_PLUS_ROUTE12_GOLD_CAP","I fished up this GOLD BOTTLE CAP! You can have it.","Enjoy the GOLD BOTTLE CAP!",true);return
+      end
+      say(g,"Come back when you have both an OLD ROD and a GOOD ROD.");return
+    elseif key==flashKey and map.id=="MT_MOON_POKECENTER" then
+      local caught=0;for _,v in pairs(save.pokedex and save.pokedex.owned or {}) do if v==true or v==1 then caught=caught+1 end end
+      if not (f.EVENT_GOT_HM05 or f.EVENT_GOT_HM_FLASH or nativeItemOwned(save,"HM_FLASH")) and caught<10 then
+        say(g,"Prof. OAK asked me to give FLASH to trainers who caught 10 species.");return
+      end
+      if f.EVENT_GOT_HM_FLASH then f.EVENT_GOT_HM05=true end
+      grant(g,"HM_FLASH","EVENT_GOT_HM05","Prof. OAK sent me! Take HM05 FLASH for the dark caves.");return
+    elseif key=="TEXT_ROUTE2GATE_OAKS_AIDE" and map.id=="ROUTE_2_GATE" then
+      say(g,"The FLASH aide moved to the POKEMON CENTER near MT. MOON.");return
+    end
+    return next(ow,target)
+  end)
 end
 
 -- R25: the horizontal dashboard has one real header and independently
@@ -4675,7 +5846,7 @@ local function radar(mod,pref,openSettings,setPref)
       local badge=type(gate)=="table" and type(gate.SURF)=="table" and gate.SURF.badge or "SOULBADGE"
       if not present(type(save.inventory)=="table" and save.inventory[badge]) then return false,"SOUL BADGE" end
       if not (acquired(save,"HM_SURF","EVENT_GOT_HM03") or hasItem(save,"HM03")) then return false,"GET HM03" end
-      if not partySurfs(save) then return false,"PARTY NEEDS SURF" end
+      if not partySurfs(save) and not (pref(game,"hm_without_teaching") and Field22.hmUser(save,game.data,"SURF")) then return false,"PARTY NEEDS SURF" end
     end
     return true
   end
@@ -5609,7 +6780,7 @@ local function radar(mod,pref,openSettings,setPref)
           menuText(g,label,12,y,mw-24,20,menuTheme.ink)
         end
       elseif not panel.detail then
-        if #panel.groups==0 then menuText(g,"NO KNOWN ENCOUNTER SPOTS",12,70,mw-24,20,menuTheme.ink) end
+        if #panel.groups==0 then menuText(g,cpLabel("NO KNOWN ENCOUNTER SPOTS"),12,70,mw-24,20,menuTheme.ink) end
         local first=math.max(1,(panel.spot or 1)-6)
         for j=first,math.min(#panel.groups,first+6) do
           local grp=panel.groups[j]
@@ -5617,25 +6788,25 @@ local function radar(mod,pref,openSettings,setPref)
           local ready,reason=available(game,grp)
           if not ready then
             g.setColor(.035,.045,.04,1);g.rectangle("fill",6,y,mw-12,19)
-            menuText(g,grp.name,13,y+2,96,15,{.58,.61,.56},.85)
-            menuText(g,"LOCKED: "..reason,118,y,mw-132,19,{.66,.68,.62},.78)
+            menuText(g,cpLabel(grp.name),13,y+2,96,15,{.58,.61,.56},.85)
+            menuText(g,cpLabel("LOCKED")..": "..cpLabel(reason),118,y,mw-132,19,{.66,.68,.62},.78)
           else
             if j==panel.spot then menuColor(g,menuTheme.selected);g.rectangle("fill",6,y,mw-12,19) end
             tint(grp,1);g.rectangle("fill",10,y+2,100,15)
-            menuText(g,grp.name,13,y+2,92,15,menuTheme.text,.9)
+            menuText(g,cpLabel(grp.name),13,y+2,92,15,menuTheme.text,.9)
             local caught=0;for _,row in ipairs(grp.rows) do if owned(game,row) then caught=caught+1 end end
             local done=0;for _,row in ipairs(grp.rows) do if completed(game,row) then done=done+1 end end
-            menuText(g,grp.noEncounters and "NO WILD SURF ENCOUNTERS" or grp.event and string.format("%d/%d EVENTS COMPLETE",done,#grp.rows) or string.format("%d SPECIES | %d/%d CAUGHT",#grp.rows,caught,#grp.rows),118,y,mw-132,19,menuTheme.ink,.85)
+            menuText(g,grp.noEncounters and cpLabel("NO WILD SURF ENCOUNTERS") or grp.event and string.format(cpPortuguese and "%d/%d EVENTOS CONCLUIDOS" or "%d/%d EVENTS COMPLETE",done,#grp.rows) or string.format(cpPortuguese and "%d ESPECIES | %d/%d CAPTURADAS" or "%d SPECIES | %d/%d CAUGHT",#grp.rows,caught,#grp.rows),118,y,mw-132,19,menuTheme.ink,.85)
           end
         end
       else
         local grp=panel.groups[panel.spot]
         if grp and available(game,grp) then
           tint(grp,1);g.rectangle("fill",8,47,mw-16,20)
-          menuText(g,grp.name..(grp.total==0 and " | BLOCKED" or grp.search and " | BASE > EFFECTIVE" or ""),12,48,mw-24,18,menuTheme.text,.85)
+          menuText(g,cpLabel(grp.name)..(grp.total==0 and (" | "..cpLabel("BLOCKED")) or grp.search and (" | "..cpLabel("BASE > EFFECTIVE")) or ""),12,48,mw-24,18,menuTheme.text,.85)
           if grp.noEncounters then
-            menuText(g,"SURF AVAILABLE - NO WILD ENCOUNTERS HERE",12,82,mw-24,20,menuTheme.ink,.9)
-            menuText(g,"CHECK FISHING SPOTS IN THE AREA SUMMARY.",12,112,mw-24,18,menuTheme.ink,.85)
+            menuText(g,cpLabel("SURF AVAILABLE - NO WILD ENCOUNTERS HERE"),12,82,mw-24,20,menuTheme.ink,.9)
+            menuText(g,cpLabel("CHECK FISHING SPOTS IN THE AREA SUMMARY."),12,112,mw-24,18,menuTheme.ink,.85)
           end
           for j=1,4 do
             local row=grp.rows[panel.offset+j];local y=69+(j-1)*31
@@ -5806,32 +6977,78 @@ local function companionPanels(mod,pref,portrait)
     local before=game.stack:top()
     next(game,dt)
     local top=game.stack:top()
-    if not info and before==top and isOwnedEntry(game,top) and top.picDelay<=0 and game.input:wasPressed("select") then openInfo(game,top) end
+    if not info and before==top and top and game.input:wasPressed("select") then
+      if isOwnedEntry(game,top) and top.picDelay<=0 then openInfo(game,top)
+      elseif top.screenId=="PokedexMenu" and type(top.items)=="table" then
+        local row=top.items[top.index];local id=row and row.value
+        if type(id)=="string" and dexKnows(game,id) and game.data.pokemon[id] then openInfo(game,{species=id}) end
+      end
+    end
   end)
-  -- Battle auxiliary API is optional on older port builds; never act on trainers.
+  -- Battle auxiliary API is optional. Only the engine-supported settled menu hook may open this panel.
   if mod.battle and mod.battle.snapshot and mod.battle.submit then
     pcall(function() mod.hooks:wrap("battle.menu_auxiliary",function(next,game,context)
-      if battlePanel or not context or context.kind~="wild" then return next(game,context) end
+      if battlePanel or not context or (context.kind~="wild" and context.kind~="trainer") then return next(game,context) end
       local snap=mod.battle:snapshot()
-      if not snap or snap.kind~="wild" or not snap.catchable or not snap.enemy then return next(game,context) end
-      local state={isMenu=true,isOpaque=false,snapshot=snap}
+      if not snap or snap.kind~=context.kind or not snap.enemy then return next(game,context) end
+      local assigned={}
+      for _,key in ipairs({"up","down","left","right"}) do
+        local id=pref(game,"registered_"..context.kind.."battle_"..key)
+        if type(id)=="string" and id~="" then assigned[#assigned+1]={id=id,key=key} end
+      end
+      if context.kind=="trainer" and #assigned==0 then return next(game,context) end
+      local state={isMenu=true,isOpaque=false,snapshot=snap,kind=context.kind,assigned=assigned,cursor=1,quick=context.kind=="trainer",battleState=game.stack:top(),save=game.save}
       function state:draw() end
       function state:exit() if battlePanel==self then battlePanel=nil end end
       function state:update()
         local i=game.input
         if i:wasPressed("b") then game.stack:pop();return end
+        if i:wasPressed("select") and #self.assigned>0 and self.kind=="wild" then self.quick=not self.quick;return end
+        if self.quick then
+          local n=math.max(1,#self.assigned)
+          if i:wasPressed("up") then self.cursor=(self.cursor-2)%n+1 end
+          if i:wasPressed("down") then self.cursor=self.cursor%n+1 end
+          if i:wasPressed("left") or i:wasPressed("right") then
+            local wanted=i:wasPressed("left") and "left" or "right"
+            for j,r in ipairs(self.assigned) do if r.key==wanted then self.cursor=j;break end end
+          end
+        end
         if i:wasPressed("a") then
+          local selected=self.quick and self.assigned[self.cursor]
+          if selected and not bagHas(game,selected.id) then self.notice="ITEM NOT IN BAG";return end
           game.stack:pop()
           local fresh=mod.battle:snapshot()
-          if fresh and fresh.kind=="wild" and fresh.catchable then
+          if fresh and fresh.kind==self.kind and game.save==self.save and game.stack:top()==self.battleState then
+            if selected then game.cpBattleItemFocusV1={id=selected.id,battle=self.battleState,save=game.save,ticks=0} end
             intentId=intentId+1
-            mod.battle:submit({id=intentId,revision=fresh.revision,kind="menu",choice="item"})
+            local ok,result=pcall(function()return mod.battle:submit({id=intentId,revision=fresh.revision,kind="menu",choice="item"})end)
+            if not ok or result==false then game.cpBattleItemFocusV1=nil end
           end
         end
       end
       battlePanel=state;game.stack:push(state);return true
     end) end)
   end
+  mod.hooks:wrap("input.step",function(next,game,dt)
+    local result=next(game,dt)
+    local focus=game.cpBattleItemFocusV1
+    if focus then
+      focus.ticks=focus.ticks+1
+      local top=game.stack:top()
+      if focus.save~=game.save or focus.ticks>90 then game.cpBattleItemFocusV1=nil
+      elseif top and (top.screenId=="BagMenu" or top.kind=="bag") and type(top.items)=="table" then
+        local states=game.stack.states
+        if type(states)=="table" and states[#states-1]==focus.battle then
+          if type(top.cpFocusItem)=="function" then top.cpFocusItem(focus.id)
+          else
+            for j,r in ipairs(top.items) do if r.value==focus.id and not r.cancel then top.index=j;top.scroll=math.max(0,j-(top.cursorRows or top.rows or 3));break end end
+          end
+        end
+        game.cpBattleItemFocusV1=nil
+      elseif top~=focus.battle then game.cpBattleItemFocusV1=nil end
+    end
+    return result
+  end)
   mod.hooks:wrap("render.hud",function(next,game,vp)
     next(game,vp)
     local top=game.stack:top()
@@ -5851,9 +7068,9 @@ local function companionPanels(mod,pref,portrait)
         menuText(g,"PAGE "..info.page.."/"..(info.combined and 3 or #info.pages),9,27,w-18,13,menuTheme.ink,.85)
         if info.page==1 then
           menuColor(g,menuTheme.band);g.rectangle("fill",6,43,w-12,18)
-          menuText(g,"STAT",10,43,w*.35,18,menuTheme.text)
-          menuText(g,"BASE",w*.44,43,w*.25,18,menuTheme.text)
-          menuText(g,"STAT EXP YIELD",w*.68,43,w*.29,18,menuTheme.text)
+          menuText(g,cpLabel("STAT"),10,43,w*.35,18,menuTheme.text)
+          menuText(g,cpLabel("BASE"),w*.44,43,w*.25,18,menuTheme.text)
+          menuText(g,cpLabel("STAT EXP YIELD"),w*.68,43,w*.29,18,menuTheme.text)
           for j,row in ipairs(page.stats) do
             local yy=63+(j-1)*18
             menuColor(g,j%2==0 and menuTheme.secondary or menuTheme.body);g.rectangle("fill",6,yy,w-12,17)
@@ -5886,25 +7103,35 @@ local function companionPanels(mod,pref,portrait)
           if info.page==2 and info.offset==0 and portrait then
             portrait(game,{id=info.species},w-61,43,48,1,true)
           end
-          if #page.rows==0 then menuText(g,"NO DATA PROVIDED BY THE GAME",9,60,w-18,18,menuTheme.ink) end
+          if #page.rows==0 then menuText(g,cpLabel("NO DATA PROVIDED BY THE GAME"),9,60,w-18,18,menuTheme.ink) end
         end
       elseif top==battlePanel then
         local snap=battlePanel.snapshot;local enemy=snap.enemy;local d=game.data.pokemon and game.data.pokemon[enemy.species] or {};local bs=d.baseStats or {}
-        menuChrome(g,w,h,tostring(enemy.name or enemy.species).."  LV "..tostring(enemy.level),"A: OPEN NATIVE BAG   B: BACK",panelBorder(game,pref))
+        if battlePanel.quick then
+          menuChrome(g,w,h,snap.kind:upper().." | REGISTERED ITEMS","A: OPEN BAG  B: BACK"..(snap.kind=="wild" and "  SEL: DVs" or ""),panelBorder(game,pref))
+          for j,r in ipairs(battlePanel.assigned) do
+            if j==battlePanel.cursor then menuColor(g,menuTheme.selected);g.rectangle("fill",6,35+(j-1)*23,w-12,21) end
+            local def=game.data.items[r.id] or {}
+            menuText(g,r.key:upper().." | "..tostring(def.name or r.id)..(bagHas(game,r.id) and "" or " [EMPTY]"),10,35+(j-1)*23,w-20,21,menuTheme.ink)
+          end
+          menuText(g,battlePanel.notice or "ITEM USE REQUIRES NATIVE BAG CONFIRMATION.",10,149,w-20,25,menuTheme.ink)
+          return
+        end
+        menuChrome(g,w,h,tostring(enemy.name or enemy.species).."  LV "..tostring(enemy.level),"A: OPEN BAG   B: BACK"..(#battlePanel.assigned>0 and "  SEL: ITEMS" or ""),panelBorder(game,pref))
         local dv=enemy.dvs or enemy.ivs
         local yy=29
-        menuText(g,"BASE STATS / DVs (GEN I: 0-15)",9,yy,w-18,15,menuTheme.ink);yy=yy+17
+        menuText(g,cpLabel("BASE STATS / DVs (GEN I: 0-15)"),9,yy,w-18,15,menuTheme.ink);yy=yy+17
         for _,key in ipairs({"hp","attack","defense","speed","special"}) do
           menuText(g,key:upper().."  BASE: "..tostring(bs[key] or "?").."   DV: "..tostring(type(dv)=="table" and dv[key] or "N/A"),9,yy,w-18,13,menuTheme.ink,.9);yy=yy+14
         end
-        menuText(g,"POKE BALLS IN BAG",9,yy,w-18,13,menuTheme.ink);yy=yy+14
+        menuText(g,cpLabel("POKE BALLS IN BAG"),9,yy,w-18,13,menuTheme.ink);yy=yy+14
         local balls={};for _,item in ipairs(snap.items or {}) do if item.ball then balls[#balls+1]=tostring(item.name or item.id)..": "..tostring(item.count) end end
         menuText(g,#balls>0 and table.concat(balls,"  |  ") or "NONE",9,yy,w-18,18,menuTheme.ink,.9)
-        if not dv then menuText(g,"DVs NOT EXPOSED BY THIS PORT API",9,yy+20,w-18,13,menuTheme.ink,.8) end
+        if not dv then menuText(g,cpLabel("DVs NOT EXPOSED BY THIS PORT API"),9,yy+20,w-18,13,menuTheme.ink,.8) end
       else
         -- Native entry itself remains untouched, including its B behavior.
         menuColor(g,menuTheme.band,.95);g.rectangle("fill",4,h-18,w-8,14)
-        menuText(g,"SELECT: SPECIES DATA",8,h-18,w-16,14,menuTheme.text,.82)
+        menuText(g,cpLabel("SELECT: SPECIES DATA"),8,h-18,w-16,14,menuTheme.text,.82)
       end
     end)
     g.pop();if not ok then mod.log:warn("CP R10 companion: %s",tostring(err)) end
@@ -5933,9 +7160,120 @@ end
 -- R21: commit to the live native party, never to API3's temporary Mon record.
 local function relearn21(mod,pref)
   local panel
+  if mod.events and mod.events.on then mod.events:on("screen.pushed",function(ev)
+    local st=ev and ev.state
+    if not st or st.screenId~="SummaryMenu" or type(st.draw)~="function" or st.cp15Hint then return end
+    st.cp15Hint=true;local original=st.draw
+    st.draw=function(self,...)
+      original(self,...)
+      if not summaryPartyIndex(self.game,self) then return end
+      local ok,Font=pcall(require,"src.render.Font")
+      if not ok or not Font.draw or not love or not love.graphics then return end
+      love.graphics.push("all");love.graphics.setColor(0,0,0,1)
+      Font.draw(self.page==2 and "SEL: MOVE7" or "SEL: STATUS",72,0)
+      love.graphics.pop()
+    end
+  end) end
   local g=love.graphics
   local protected={CUT=true,FLY=true,SURF=true,STRENGTH=true,FLASH=true}
   local function label(id) return tostring(id or "EMPTY"):gsub("_"," ") end
+  -- Read-only, live move information. Gen 1's engine uses the explicit
+  -- move category first, then the loaded type chart, not a modern split.
+  local defaultSpecial={FIRE=true,WATER=true,GRASS=true,ELECTRIC=true,PSYCHIC_TYPE=true,PSYCHIC=true,ICE=true,DRAGON=true}
+  local defaultPhysical={NORMAL=true,FIGHTING=true,FLYING=true,POISON=true,GROUND=true,ROCK=true,BUG=true,GHOST=true}
+  local descriptions={
+    NO_ADDITIONAL_EFFECT="NONE",
+    CPB_SAND_ATTACK_EFFECT="TARGET ACCURACY -1",
+    CPB_FLASH_EFFECT="TARGET ACCURACY -2",
+    BURN_SIDE_EFFECT1="10% BURN",BURN_SIDE_EFFECT2="30% BURN",
+    FREEZE_SIDE_EFFECT1="10% FREEZE",
+    PARALYZE_SIDE_EFFECT1="10% PARALYSIS",PARALYZE_SIDE_EFFECT2="30% PARALYSIS",
+    POISON_SIDE_EFFECT1="20% POISON",POISON_SIDE_EFFECT2="40% POISON",
+    FLINCH_SIDE_EFFECT1="10% FLINCH",FLINCH_SIDE_EFFECT2="30% FLINCH",
+    CONFUSION_SIDE_EFFECT="10% CONFUSION",
+    ATTACK_DOWN_SIDE_EFFECT="33% TARGET ATTACK -1",
+    DEFENSE_DOWN_SIDE_EFFECT="33% TARGET DEFENSE -1",
+    SPEED_DOWN_SIDE_EFFECT="33% TARGET SPEED -1",
+    SPECIAL_DOWN_SIDE_EFFECT="33% TARGET SPECIAL -1",
+    ATTACK_UP1_EFFECT="USER ATTACK +1",ATTACK_UP2_EFFECT="USER ATTACK +2",
+    DEFENSE_UP1_EFFECT="USER DEFENSE +1",DEFENSE_UP2_EFFECT="USER DEFENSE +2",
+    SPEED_UP1_EFFECT="USER SPEED +1",SPEED_UP2_EFFECT="USER SPEED +2",
+    SPECIAL_UP1_EFFECT="USER SPECIAL +1",SPECIAL_UP2_EFFECT="USER SPECIAL +2",
+    EVASION_UP1_EFFECT="USER EVASION +1",EVASION_UP2_EFFECT="USER EVASION +2",
+    ATTACK_DOWN1_EFFECT="TARGET ATTACK -1",ATTACK_DOWN2_EFFECT="TARGET ATTACK -2",
+    DEFENSE_DOWN1_EFFECT="TARGET DEFENSE -1",DEFENSE_DOWN2_EFFECT="TARGET DEFENSE -2",
+    SPEED_DOWN1_EFFECT="TARGET SPEED -1",SPEED_DOWN2_EFFECT="TARGET SPEED -2",
+    SPECIAL_DOWN1_EFFECT="TARGET SPECIAL -1",SPECIAL_DOWN2_EFFECT="TARGET SPECIAL -2",
+    ACCURACY_DOWN1_EFFECT="TARGET ACCURACY -1",ACCURACY_DOWN2_EFFECT="TARGET ACCURACY -2",
+    SLEEP_EFFECT="PUTS TARGET TO SLEEP",POISON_EFFECT="POISONS TARGET",
+    PARALYZE_EFFECT="PARALYZES TARGET",CONFUSION_EFFECT="CONFUSES TARGET",
+    LEECH_SEED_EFFECT="DRAIN AND HEAL EACH TURN",
+    HEAL_EFFECT="RESTORES USER HP",LIGHT_SCREEN_EFFECT="BOOSTS SPECIAL DEFENSE",
+    REFLECT_EFFECT="BOOSTS PHYSICAL DEFENSE",MIST_EFFECT="PREVENTS STAT DROPS",
+    FOCUS_ENERGY_EFFECT="MODIFIES CRITICAL HIT RATE",HAZE_EFFECT="RESETS STAT CHANGES",
+    SUBSTITUTE_EFFECT="CREATES HP SUBSTITUTE",CONVERSION_EFFECT="COPIES TARGET TYPE",
+    TRANSFORM_EFFECT="TRANSFORMS INTO TARGET",DISABLE_EFFECT="DISABLES A MOVE",
+    SPLASH_EFFECT="NO EFFECT",TWO_TO_FIVE_ATTACKS_EFFECT="2-5 HITS",
+    ATTACK_TWICE_EFFECT="2 HITS",TWINEEDLE_EFFECT="2 HITS; 20% POISON",
+    SPECIAL_DAMAGE_EFFECT="FIXED OR LEVEL-BASED DAMAGE",SUPER_FANG_EFFECT="HALVES TARGET CURRENT HP",
+    OHKO_EFFECT="ONE-HIT KO; CAN FAIL",
+    RECOIL_EFFECT="RECOIL: 1/4 DAMAGE DEALT",DRAIN_HP_EFFECT="HEAL 1/2 DAMAGE DEALT",
+    DREAM_EATER_EFFECT="SLEEPING TARGET; HEAL 1/2 DAMAGE",
+    CHARGE_EFFECT="CHARGE FOR 1 TURN",FLY_EFFECT="CHARGE; AVOID MOST HITS",
+    TRAPPING_EFFECT="2-5 LOCKED HITS; TARGET CANNOT ACT",
+    THRASH_PETAL_DANCE_EFFECT="LOCKED ATTACKS; THEN CONFUSION",
+    JUMP_KICK_EFFECT="RECOIL ON MISS",EXPLODE_EFFECT="USER FAINTS",
+    HYPER_BEAM_EFFECT="RECHARGE IF REQUIRED",PAY_DAY_EFFECT="GENERATES MONEY",
+    SWIFT_EFFECT="NEVER MISSES",RAGE_EFFECT="ATTACK RISES WHEN HIT",
+    BIDE_EFFECT="STORES AND RETURNS DAMAGE",
+    SWITCH_AND_TELEPORT_EFFECT="ESCAPE WILD BATTLE",
+    METRONOME_EFFECT="CALLS RANDOM MOVE",MIRROR_MOVE_EFFECT="COPIES LAST FOE MOVE",
+    MIMIC_EFFECT="COPIES ONE MOVE",COUNTER_EFFECT="RETURNS 2X ELIGIBLE DAMAGE",
+  }
+  local function moveInfo(game,id,record)
+    local d=game.data or {};local m=(d.moves or {})[id]
+    if type(m)~="table" then return nil end
+    local typ=m.type
+    local tr=d.type_chart and d.type_chart.types and d.type_chart.types[typ]
+    local name=type(tr)=="table" and tr.name or typ=="PSYCHIC_TYPE" and "PSYCHIC" or typ
+    local effect=type(m.effect)=="string" and m.effect or "NO_ADDITIONAL_EFFECT"
+    local rec=d.move_effects and d.move_effects[effect]
+    local power=tonumber(m.power)
+    local fixed=effect=="SPECIAL_DAMAGE_EFFECT" or effect=="SUPER_FANG_EFFECT" or effect=="OHKO_EFFECT" or effect=="BIDE_EFFECT" or id=="COUNTER"
+    local cat=m.category
+    if cat~="physical" and cat~="special" and cat~="status" then
+      if power==0 and not fixed then cat="status"
+      elseif type(tr)=="table" then cat=tr.category
+      elseif defaultSpecial[typ] then cat="special"
+      elseif defaultPhysical[typ] then cat="physical" end
+    end
+    local acc=tonumber(m.accuracy)
+    local accuracy=acc and acc>0 and tostring(acc).."%" or "--"
+    if effect=="SWIFT_EFFECT" or type(rec)=="table" and rec.neverMiss==true then accuracy="ALWAYS"
+    elseif type(rec)=="table" and rec.kind=="primary" and not rec.accuracyChecked then accuracy="--" end
+    local desc=descriptions[effect] or (label(effect:gsub("_EFFECT$","")).." [CUSTOM]")
+    local b=game.cpEditionBridgeV1 and game.cpEditionBridgeV1.battle
+    local cp=(b and b.profile and b.profile~="original") or (d.move_effects and d.move_effects.CPB_SAND_ATTACK_EFFECT~=nil)
+    
+    if id=="COUNTER" then desc="RETURNS 2X ELIGIBLE DAMAGE"
+    elseif id=="REST" then desc="FULL HEAL; USER SLEEPS"
+    elseif id=="TOXIC" then desc=cp and "BAD POISON: 1/8 MAX HP/TURN" or "BAD POISON; DAMAGE INCREASES"
+    elseif effect=="LEECH_SEED_EFFECT" and cp then desc="DRAIN 1/8 MAX HP/TURN"
+    elseif effect=="TRAPPING_EFFECT" and cp then desc="TRAP 4-5 TURNS; 1/8 HP/TURN"
+    elseif effect=="FOCUS_ENERGY_EFFECT" and cp then desc="INCREASES CRITICAL HIT RATE"
+    elseif effect=="SPECIAL_DAMAGE_EFFECT" then
+      if type(m.fixedDamage)=="number" then desc="FIXED "..m.fixedDamage.." HP"
+      elseif m.fixedDamage=="level" or id=="NIGHT_SHADE" or id=="SEISMIC_TOSS" then desc="DAMAGE = USER LEVEL"
+      elseif id=="SONICBOOM" or id=="SONIC_BOOM" then desc="FIXED 20 HP"
+      elseif id=="DRAGON_RAGE" then desc="FIXED 40 HP"
+      elseif id=="PSYWAVE" then desc="VARIABLE LEVEL-BASED DAMAGE" end
+    end
+    local high=m.highCrit==true
+    local extra=effect=="CPB_FLASH_EFFECT" and "USER EVASION +1" or high and "HIGH CRITICAL HIT RATE" or effect=="TRAPPING_EFFECT" and cp and "NO SWITCH / RUN; TARGET CAN ACT" or nil
+    return {type=name and tostring(name):upper() or "--",cat=type(cat)=="string" and cat:upper() or "--",
+      power=not fixed and power and power>0 and tostring(power) or "--",accuracy=accuracy,
+      pp=record and (tostring(record.pp or "--").."/"..tostring(tonumber(m.pp) and (m.pp+math.min(3,math.max(0,tonumber(record.ppUps) or 0))*math.min(7,math.floor(m.pp/5))) or "--")) or (tonumber(m.pp) and tostring(m.pp) or "--"),effect=desc,extra=extra}
+  end
   -- R28: TMs are taught from their real item metadata and the live save,
   -- independent of the first-three-slot passive encounter rules.
   local function quantity(box,id)
@@ -6159,19 +7497,58 @@ local function relearn21(mod,pref)
     end
     return true,label(allowed.move).." LEARNED!  PP "..pp.."/"..def.pp
   end
-  local function open(game,index,source)
+  local function open(game,index,source,initial)
     if panel then return end
     local mon=valid(game,source,index)
     if not mon then return end
-    local s={isMenu=true,isOpaque=false,mon=mon,moves=mon.moves,save=game.save,partyIndex=index,rows=eligible(game,mon),index=1,mode="catalog"}
+    local s={isMenu=true,isOpaque=false,mon=mon,moves=mon.moves,save=game.save,partyIndex=index,rows=eligible(game,mon),index=1,slot=1,mode=initial or "current",
+      renameText=type(mon.nickname)=="string" and not mon.nickname:find("[^ -~]") and mon.nickname:sub(1,10) or "",renameIndex=1}
+    local keyboard={}
+    for c in ("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -.!?"):gmatch(".") do keyboard[#keyboard+1]=c end
+    keyboard[#keyboard+1]="DEL";keyboard[#keyboard+1]="RESET";keyboard[#keyboard+1]="OK";keyboard[#keyboard+1]="CANCEL"
+    s.keyboard=keyboard
+    local function renameDone()
+      local native=live(s,game);if not native then game.stack:pop();return end
+      local species=game.data.pokemon[native.species]
+      local name=s.renameText:gsub("^%s+",""):gsub("%s+$","")
+      if name=="" or species and name==species.name then native.nickname=nil else native.nickname=name end
+      s.message="NICKNAME SAVED: "..tostring(native.nickname or (species and species.name) or native.species)
+      s.success=true;s.mode="result"
+    end
     function s:draw() end
     function s:exit() if panel==self then panel=nil end end
     function s:update()
       local i=game.input
       if not live(self,game) then game.stack:pop();return end
+      if self.mode=="nickname" then
+        if i:wasPressed("b") then game.stack:pop();return end
+        if i:wasPressed("start") then renameDone();return end
+        local delta=i:wasPressed("left") and -1 or i:wasPressed("right") and 1 or i:wasPressed("up") and -8 or i:wasPressed("down") and 8 or 0
+        if delta~=0 then self.renameIndex=(self.renameIndex-1+delta)%#keyboard+1 end
+        if i:wasPressed("a") then
+          local key=keyboard[self.renameIndex]
+          if key=="DEL" then self.renameText=self.renameText:sub(1,-2)
+          elseif key=="RESET" then self.renameText=""
+          elseif key=="OK" then renameDone()
+          elseif key=="CANCEL" then game.stack:pop()
+          elseif #self.renameText<10 then self.renameText=self.renameText..key end
+        end
+        return
+      end
+      if self.mode=="current" then
+        local n=#mon.moves
+        if i:wasPressed("b") then game.stack:pop();return end
+        if i:wasPressed("up") then self.slot=math.max(1,(self.slot-2)%math.max(1,n)+1) end
+        if i:wasPressed("down") then self.slot=self.slot%math.max(1,n)+1 end
+        if i:wasPressed("a") or i:wasPressed("right") or i:wasPressed("left") then self.mode="catalog";self.index=1 end
+        if i:wasPressed("select") then self.mode="nickname" end
+        return
+      end
+      if self.mode=="catalog" and (i:wasPressed("left") or i:wasPressed("right")) then self.mode="current";return end
       if i:wasPressed("b") then
         if self.mode=="confirm" then self.mode="slot"
         elseif self.mode=="slot" then self.mode="catalog"
+        elseif self.mode=="catalog" and initial~="catalog" then self.mode="current"
         else game.stack:pop() end
         return
       end
@@ -6200,21 +7577,7 @@ local function relearn21(mod,pref)
     end
     panel=s;game.stack:push(s)
   end
-  mod.hooks:wrap("ui.party.submenu",function(next,game,items,mon,ctx)
-    local rows=next(game,items,mon,ctx)
-    if type(rows)~="table" or #rows>=8 or (ctx and ctx.battle) then return rows end
-    local out={}
-    for _,row in ipairs(rows) do
-      out[#out+1]=row
-      if row.action=="stats" then
-        out[#out+1]={label="MOVE7",onSelect=function(_,actual)
-          actual=actual or game;local top=actual.stack:top()
-          open(actual,top.index,top)
-        end}
-      end
-    end
-    return out
-  end)
+  -- Nickname and MOVE7 live in Summary/party inspector only.
   -- SELECT on party continues to open DVs; A in that panel is a fallback
   -- for Pokémon with a full native field-move submenu.
   mod.hooks:wrap("render.hud",function(next,game,vp)
@@ -6225,34 +7588,72 @@ local function relearn21(mod,pref)
       local x,y,w,h,sc=menuViewport(vp,pref(game,"menu_layout"))
       g.translate(x,y);g.scale(sc,sc)
       local s=panel
-      menuChrome(g,w,h,"MOVE7 | "..label(s.mon.species),s.mode=="confirm" and "A: CONFIRM   B: CANCEL" or s.mode=="result" and "A / B: BACK" or "UP/DOWN: SELECT   A: OPEN   B: BACK",panelBorder(game,pref))
+      menuChrome(g,w,h,(s.mode=="current" and "MOVESET | " or "MOVE7 | ")..label(s.mon.species),s.mode=="confirm" and "A: CONFIRM   B: CANCEL" or s.mode=="result" and "A / B: BACK" or s.mode=="current" and "LEFT/RIGHT: MOVE7  A: LEARN  SEL: NAME  B: BACK" or s.mode=="nickname" and "A: KEY   START: SAVE   B: CANCEL" or (s.mode=="catalog" and "LEFT/RIGHT: MOVESET  A: OPEN  B: BACK" or "UP/DOWN: SELECT   A: OPEN   B: BACK"),panelBorder(game,pref))
       local function row(yy,txt,selected)
         menuColor(g,selected and menuTheme.selected or menuTheme.secondary);g.rectangle("fill",6,yy,w-12,18)
         menuText(g,txt,11,yy,w-22,18,menuTheme.ink)
       end
-      if s.mode=="catalog" then
-        menuText(g,"LEVEL-UP / TMs / HMs | LV "..s.mon.level,10,28,w-20,16,menuTheme.ink)
-        local first=math.max(1,s.index-6)
-        for j=first,math.min(first+6,#s.rows+1) do
+      -- Shared detail card updates as the cursor moves. 218 logical
+      -- height: reserve the footer; keep list and detail bounds disjoint.
+      local function moveCard(id,yy,heading,record)
+        local m=moveInfo(game,id,record)
+        menuColor(g,menuTheme.secondary);g.rectangle("fill",6,yy,w-12,59)
+        if not m then
+          menuText(g,cpLabel(heading or (id and "MOVE DATA UNAVAILABLE" or "SELECT A MOVE")),11,yy+3,w-22,16,menuTheme.ink)
+          return
+        end
+        menuText(g,(heading and heading.." | " or "")..(cpPortuguese and "TIPO: " or "TYPE: ")..m.type.."  |  "..m.cat,11,yy+2,w-22,14,menuTheme.ink)
+        menuText(g,(cpPortuguese and "PODER: " or "POWER: ")..m.power..(cpPortuguese and "  PREC: " or "  ACC: ")..m.accuracy.."  PP: "..m.pp,11,yy+16,w-22,14,menuTheme.ink)
+        menuText(g,(cpPortuguese and "EFEITO: " or "EFFECT: ")..m.effect,11,yy+30,w-22,14,menuTheme.ink)
+        if m.extra then menuText(g,m.extra,11,yy+44,w-22,13,menuTheme.ink) end
+      end
+      if s.mode=="current" then
+        menuText(g,cpLabel("CURRENT MOVES | UP / DOWN: DETAILS"),10,27,w-20,14,menuTheme.ink)
+        for j=1,4 do
+          local r=s.mon.moves[j];local m=r and moveInfo(game,r.id,r)
+          row(43+(j-1)*19,r and (j..". "..label(r.id).." | "..(m and m.type or "--").." "..(m and m.cat:sub(1,3) or "--").." P"..(m and m.power or "--").." A"..(m and m.accuracy or "--").." PP "..(m and m.pp or tostring(r.pp))) or (j..". EMPTY"),s.slot==j)
+        end
+        local r=s.mon.moves[s.slot]
+        moveCard(r and r.id,124,r and "CURRENT" or "EMPTY SLOT",r)
+      elseif s.mode=="nickname" then
+        local d=game.data.pokemon[s.mon.species] or {}
+        menuText(g,cpLabel("NICKNAME | 10 CHARACTERS"),10,28,w-20,15,menuTheme.ink)
+        menuText(g,s.renameText=="" and "(SPECIES NAME: "..tostring(d.name or s.mon.species)..")" or s.renameText,10,48,w-20,20,menuTheme.ink)
+        local cw=(w-14)/8
+        for j,key in ipairs(s.keyboard) do
+          local xx,yy=7+((j-1)%8)*cw,77+math.floor((j-1)/8)*18
+          menuColor(g,s.renameIndex==j and menuTheme.selected or menuTheme.secondary)
+          g.rectangle("fill",xx,yy,cw-2,17)
+          menuText(g,key==" " and "SPACE" or key,xx+2,yy,cw-5,16,menuTheme.ink)
+        end
+      elseif s.mode=="catalog" then
+        menuText(g,"LEVEL-UP / TMs / HMs | LV "..s.mon.level,10,27,w-20,14,menuTheme.ink)
+        local first=math.max(1,s.index-3)
+        for j=first,math.min(first+3,#s.rows+1) do
           local r=s.rows[j]
           local detail=r and (r.item and (r.tm.." | "..(r.both and "BAG+PC" or r.source)) or ("LV "..r.level.." "..label(r.source)))
-          row(48+(j-first)*19,r and (label(r.move).."  /  "..detail) or "FORGET A MOVE",s.index==j)
+          row(43+(j-first)*19,r and (label(r.move).."  /  "..detail) or "FORGET A MOVE",s.index==j)
         end
+        local chosen=s.rows[s.index]
+        moveCard(chosen and chosen.move,124,not chosen and "SELECT A KNOWN MOVE TO INSPECT" or nil)
       elseif s.mode=="slot" then
-        menuText(g,s.deleting and "FORGET - CHOOSE MOVE" or ("LEARN "..label(s.chosen.move).." - CHOOSE SLOT"),10,28,w-20,20,menuTheme.ink)
+        menuText(g,s.deleting and cpLabel("FORGET - CHOOSE MOVE") or ((cpPortuguese and "APRENDER " or "LEARN ")..label(s.chosen.move)..(cpPortuguese and " - ESCOLHA SLOT" or " - CHOOSE SLOT")),10,27,w-20,15,menuTheme.ink)
         for j=1,s.deleting and #s.mon.moves or math.min(4,#s.mon.moves+1) do
-          local r=s.mon.moves[j];row(55+(j-1)*25,j..". "..(r and label(r.id).." | PP "..tostring(r.pp)..(fieldHM(game,r.id) and " [HM]" or "") or "EMPTY"),s.slot==j)
+          local r=s.mon.moves[j];row(44+(j-1)*19,j..". "..(r and label(r.id).." | PP "..tostring(r.pp)..(fieldHM(game,r.id) and " [HM]" or "") or "EMPTY"),s.slot==j)
         end
-        menuText(g,s.notice or (s.deleting and "KEEP AT LEAST ONE MOVE" or "REPLACEMENT WILL NOT RESTORE PP"),10,165,w-20,18,menuTheme.ink)
+        local old=s.mon.moves[s.slot]
+        moveCard(old and old.id or (s.chosen and s.chosen.move),120,old and "CURRENT" or "NEW",old)
+        menuText(g,s.notice or (s.deleting and "KEEP AT LEAST ONE MOVE" or "REPLACEMENT WILL NOT RESTORE PP"),10,180,w-20,11,menuTheme.ink)
       elseif s.mode=="confirm" then
-        menuText(g,s.deleting and "DELETE MOVE?" or ("LEARN "..label(s.chosen.move).."?"),10,52,w-20,22,menuTheme.ink)
-        menuText(g,s.old and ("FORGET "..label(s.old.id).."?") or "USE EMPTY SLOT?",10,90,w-20,24,menuTheme.ink)
+        menuText(g,s.deleting and "DELETE MOVE?" or ("LEARN "..label(s.chosen.move).."?"),10,31,w-20,22,menuTheme.ink)
+        menuText(g,s.old and ("FORGET "..label(s.old.id).."?") or "USE EMPTY SLOT?",10,57,w-20,20,menuTheme.ink)
+        moveCard(s.deleting and s.old and s.old.id or s.chosen and s.chosen.move,84,nil)
         local cost=s.chosen and s.chosen.item and (s.chosen.reusable and (s.chosen.tm.." | REUSABLE ("..s.chosen.source..")") or ("USE 1 "..s.chosen.tm.." FROM "..s.chosen.source)) or "OTHER MOVES AND PP ARE UNCHANGED"
-        menuText(g,cost,10,145,w-20,18,menuTheme.ink)
+        menuText(g,cost,10,151,w-20,18,menuTheme.ink)
       else
-        menuText(g,s.success and "MOVE UPDATED" or "MOVE NOT COMPLETED",10,48,w-20,24,menuTheme.ink)
+        menuText(g,cpLabel(s.success and "CHANGE SAVED" or "MOVE NOT COMPLETED"),10,48,w-20,24,menuTheme.ink)
         menuText(g,s.message,10,86,w-20,26,menuTheme.ink)
-        if s.success then menuText(g,"SAVE IN GAME TO KEEP YOUR PROGRESS",10,143,w-20,18,menuTheme.ink) end
+        if s.success then menuText(g,cpLabel("SAVE IN GAME TO KEEP YOUR PROGRESS"),10,143,w-20,18,menuTheme.ink) end
       end
     end)
     g.pop()
@@ -6349,10 +7750,13 @@ local function eventInspector(mod,pref,openRelearn)
         return
       end
       if i:wasPressed("b") then game.stack:pop();return end
-      if i:wasPressed("a") and self.spec.kind=="PARTY" and self.spec.partyIndex then
-        local index=self.spec.partyIndex
-        game.stack:pop()
-        openRelearn(game,index,game.stack:top())
+      if self.spec.kind=="PARTY" and self.spec.partyIndex then
+        if i:wasPressed("a") or i:wasPressed("select") then
+          local index=self.spec.partyIndex
+          local rename=i:wasPressed("select")
+          game.stack:pop()
+          openRelearn(game,index,game.stack:top(),rename and "nickname" or "current")
+        end
         return
       end
       if i:wasPressed("start") and resetAvailable(game) then self.confirm=true end
@@ -6466,12 +7870,12 @@ local function eventInspector(mod,pref,openRelearn)
     if panel or selectMode=="suppress" or (selectMode~="tap" and not game.input:wasPressed("select")) then return end
     -- One arbitration point: a claimed field SELECT never reaches the
     -- faced/recent event, party or prize inspectors on the same press.
-    if Field22.claimOverworldBike(mod,pref,game,before,selectMode=="tap") then return end
     -- Leave A/B and the native Summary page transitions untouched.
     if top==before and not game.input:wasPressed("a") and not game.input:wasPressed("b") then
       local index=summaryPartyIndex(game,top)
       if index then
         local native=game.save.party[index]
+        if top.page==2 then openRelearn(game,index,top);return end
         if game.data.pokemon and game.data.pokemon[native.species] then
           openEvent(game,{species=native.species,level=native.level,kind="PARTY",partyIndex=index},native)
           return
@@ -6512,12 +7916,12 @@ local function eventInspector(mod,pref,openRelearn)
       local spec,mon=panel.spec,panel.mon
       local d=game.data.pokemon[spec.species];local bs=d.baseStats or {};local dvs=actualDVs(mon)
       local title=tostring(spec.species):gsub("_"," ").."  |  "..spec.kind
-      menuChrome(g,w,h,title,panel.confirm and "A: CONFIRM RESET   B: CANCEL" or (spec.kind=="PARTY" and "A: MOVE7   B: BACK" or (resetAvailable(game) and "START: RESET   B: BACK" or "B: BACK   RESET UNAVAILABLE")),panelBorder(game,pref))
+      menuChrome(g,w,h,title,panel.confirm and "A: CONFIRM RESET   B: CANCEL" or (spec.kind=="PARTY" and "A: MOVE7   SELECT: NICKNAME   B: BACK" or (resetAvailable(game) and "START: RESET   B: BACK" or "B: BACK   RESET UNAVAILABLE")),panelBorder(game,pref))
       if panel.confirm then
-        menuText(g,"RETURN TO TITLE?",10,38,w-20,22,menuTheme.ink)
-        menuText(g,"ALL UNSAVED PROGRESS WILL BE LOST.",10,77,w-20,20,menuTheme.ink)
-        menuText(g,"YOUR LAST SAVE IS NOT DELETED.",10,104,w-20,20,menuTheme.ink)
-        menuText(g,"SAVE BEFORE THE ENCOUNTER.",10,137,w-20,20,menuTheme.ink)
+        menuText(g,cpLabel("RETURN TO TITLE?"),10,38,w-20,22,menuTheme.ink)
+        menuText(g,cpLabel("ALL UNSAVED PROGRESS WILL BE LOST."),10,77,w-20,20,menuTheme.ink)
+        menuText(g,cpLabel("YOUR LAST SAVE IS NOT DELETED."),10,104,w-20,20,menuTheme.ink)
+        menuText(g,cpLabel("SAVE BEFORE THE ENCOUNTER."),10,137,w-20,20,menuTheme.ink)
         return
       end
       local lv=mon and mon.level or spec.level
@@ -6527,7 +7931,7 @@ local function eventInspector(mod,pref,openRelearn)
         menuColor(g,menuTheme.band);g.rectangle("fill",6,47,w-12,18)
         for j,label in ipairs({"STAT","BASE","CURRENT","DV","STAT EXP"}) do
           local nx=cols[j+1] or .98
-          menuText(g,label,w*cols[j],47,w*(nx-cols[j]) - 2,18,menuTheme.text)
+          menuText(g,cpLabel(label),w*cols[j],47,w*(nx-cols[j]) - 2,18,menuTheme.text)
         end
         local st=type(mon.stats)=="table" and mon.stats or {}
         local exp=type(mon.statExp)=="table" and mon.statExp or {}
@@ -6546,17 +7950,19 @@ local function eventInspector(mod,pref,openRelearn)
             menuColor(g,menuTheme.band);g.rectangle("fill",w*.74,yy+14,width*math.max(0,math.min(1,se/65535)),3)
           end
         end
-        menuText(g,"CURRENT: MAX HP / ACTUAL STATS   |   STAT EXP: 0-65535",9,166,w-18,19,menuTheme.ink,.86)
+        local items=game.cpEditionBridgeV1 and game.cpEditionBridgeV1.items
+        local ability=items and items.supportLabel and items.supportLabel(game,spec.partyIndex or 0)
+        menuText(g,ability and ("SUPPORT: "..ability) or "CURRENT: MAX HP / ACTUAL STATS   |   STAT EXP: 0-65535",9,166,w-18,19,menuTheme.ink,.86)
         return
       end
       menuColor(g,menuTheme.band);g.rectangle("fill",6,47,w-12,18)
-      menuText(g,"STAT",10,47,w*.36,18,menuTheme.text)
-      menuText(g,"BASE",w*.44,47,w*.22,18,menuTheme.text)
+      menuText(g,cpLabel("STAT"),10,47,w*.36,18,menuTheme.text)
+      menuText(g,cpLabel("BASE"),w*.44,47,w*.22,18,menuTheme.text)
       menuText(g,"DV (0-15)",w*.73,47,w*.24,18,menuTheme.text)
       for j,key in ipairs({"hp","attack","defense","speed","special"}) do
         local yy=68+(j-1)*19
         menuColor(g,j%2==0 and menuTheme.secondary or menuTheme.body);g.rectangle("fill",6,yy,w-12,18)
-        menuText(g,key:upper(),10,yy,w*.36,18,menuTheme.ink)
+        menuText(g,cpLabel(key:upper()),10,yy,w*.36,18,menuTheme.ink)
         menuText(g,tostring(bs[key] or "--"),w*.44,yy,w*.22,18,menuTheme.ink)
         menuText(g,dvs and tostring(dvs[key]).."/15" or "--",w*.73,yy,w*.24,18,menuTheme.ink)
       end
@@ -6697,8 +8103,367 @@ local R37=(function()
   return M
 end)()
 
+-- CP original player profile selector. Uses only compatible sprites already
+-- supplied by the host or an authorized installed player pack. No copied art.
+local function cpPlayerProfile(mod)
+  local api={}
+  local key="cpPlayerProfileV1"
+  local game,pending
+  local presetOwner,presetOriginal,presetApplied
+  local slots={"walk","bike","surf"}
+  local originals=setmetatable({},{__mode="k"})
+  local chosen=setmetatable({},{__mode="k"})
+  local ownSprites={walk="CP_VIOLA_WALK",bike="CP_VIOLA_BIKE",surf="CP_VIOLA_SURF"}
+  local reg=mod.content and mod.content.sprites
+  if reg and type(reg.register)=="function" then
+    for k,id in pairs(ownSprites) do
+      pcall(function()
+        if not reg:get(id) then reg:register(id,{image="mods/classic_plus_cp03/avatar/"..k..".png",frames=6,walker=true,frameWidth=16,frameHeight=16}) end
+      end)
+    end
+  end
+  local function read()
+    local ok,v=pcall(function()return mod.save:get(key,{})end)
+    if not ok or type(v)~="table" then v={} end
+    return {style=v.style=="female" and "female" or "male",name=type(v.name)=="string" and v.name or "keep"}
+  end
+  local function write(v)
+    local ok,r=pcall(function()return mod.save:set(key,v)end);return ok and r~=false
+  end
+  local male={{"KEEP NAME","keep"},{"OHGRIMM","OHGRIMM"},{"RED","RED"},{"ASH","ASH"}}
+  local female={{"KEEP NAME","keep"},{"VIOLA","VIOLA"},{"GREEN","GREEN"},{"LUNA","LUNA"},{"IRIS","IRIS"}}
+  local function femaleSet(data)
+    local field=data and data.field;local sp=field and field.playerSprites;local sprites=data and data.sprites
+    if type(sp)~="table" or type(sprites)~="table" then return end
+    local provided=field.femalePlayerSprites or sp.female
+    local out={}
+    local candidates={walk={"SPRITE_PLAYER_FEMALE","SPRITE_FEMALE_PLAYER","SPRITE_PLAYER_FEMALE_WALK"},
+      bike={"SPRITE_PLAYER_FEMALE_BIKE","SPRITE_FEMALE_PLAYER_BIKE"},surf={"SPRITE_PLAYER_FEMALE_SURF","SPRITE_FEMALE_PLAYER_SURF"}}
+    for _,k in ipairs(slots) do
+      local explicit=type(provided)=="table" and provided[k] or nil
+      if sprites[ownSprites[k]] then out[k]=ownSprites[k]
+      elseif type(explicit)=="string" and sprites[explicit] then out[k]=explicit
+      else for _,id in ipairs(candidates[k]) do if sprites[id] then out[k]=id;break end end end
+    end
+    -- Do not substitute an NPC sprite for a missing protagonist asset. The
+    -- native player may require additional frames, especially bike and surf.
+    return out
+  end
+  function api.attach(g)
+    if not g or not g.save or not g.data then return end
+    game=g
+    local data=g.data;local sp=data.field and data.field.playerSprites
+    if type(sp)~="table" then return end
+    local orig=originals[data]
+    if not orig then orig={};for _,k in ipairs(slots) do orig[k]=sp[k] end;originals[data]=orig end
+    local v=read();local set=v.style=="female" and femaleSet(data) or nil
+    local prior=chosen[data]
+    if prior and prior.style==v.style then return end
+    local applied={}
+    for _,k in ipairs(slots) do
+      -- Restore only values this module owned; respect a competing external pack.
+      if not prior or sp[k]==prior.applied[k] then
+        if set and set[k] then sp[k]=set[k]
+        elseif prior and prior.applied[k]~=nil then sp[k]=orig[k] end
+      end
+      applied[k]=sp[k]
+    end
+    chosen[data]={style=v.style,applied=applied,matched=set or {}}
+  end
+  function api.reset()
+    if game and game.data then
+      local data=game.data;local sp=data.field and data.field.playerSprites;local prior=chosen[data];local orig=originals[data]
+      if sp and prior and orig then for _,k in ipairs(slots) do if sp[k]==prior.applied[k] then sp[k]=orig[k] end end end
+      chosen[data]=nil
+    end
+    game=nil
+  end
+  -- Native NEW GAME starts only after avatar confirmation. Native Oak naming
+  -- still offers NEW NAME and the version's normal rival naming flow.
+  local function restorePresets()
+    if presetOwner and presetOwner.player==presetApplied then presetOwner.player=presetOriginal end
+    presetOwner,presetOriginal,presetApplied=nil,nil,nil
+  end
+  local function installPresets(g,style)
+    restorePresets()
+    local boot=g and g.data and g.data.field and g.data.field.boot
+    if type(boot)~="table" then return end
+    if type(boot.namePresets)~="table" then boot.namePresets={} end
+    presetOwner=boot.namePresets;presetOriginal=presetOwner.player
+    presetApplied=style=="female" and {"GREEN","VIOLA","LUNA"} or {"RED","OHGRIMM","ASH"}
+    presetOwner.player=presetApplied
+  end
+  function api.chooseNew(g,style)
+    pending={game=g,style=style=="female" and "female" or "male"}
+  end
+  function api.cancelNew() pending=nil;restorePresets() end
+  function api.newGameMenu(next,g,items)
+    local rows=next(g,items)
+    if type(rows)~="table" or not g or not g.stack then return rows end
+    local ok,Strings=pcall(require,"src.core.Strings")
+    local nativeLabel=ok and Strings("NEW GAME") or "NEW GAME"
+    for _,r in ipairs(rows) do
+      if (r.label==nativeLabel or r.label=="NEW GAME" or r.label=="NOVO JOGO") and type(r.onSelect)=="function" then
+        local original=r.onSelect;r.keepOpen=true
+        r.onSelect=function()
+          local ok,Menu=pcall(require,"src.ui.Menu")
+          if not ok or not Menu.new then g.stack:pop();original();return end
+          local parent=g.stack:top()
+          local pt=not g.cpEditionBridgeV1 or g.cpEditionBridgeV1.language~="en"
+          local function choose(style)
+            api.chooseNew(g,style);if g.stack:top()==parent then g.stack:pop() end
+            original()
+          end
+          g.stack:push(Menu.new(g,{
+            {label=pt and "MENINO" or "BOY",onSelect=function()choose("male")end},
+            {label=pt and "MENINA" or "GIRL",onSelect=function()choose("female")end}
+          },{tx=2,ty=5,tw=15,th=6}))
+        end
+        break
+      end
+    end
+    return rows
+  end
+  function api.seed()
+    if pending then
+      local n=pending;pending=nil
+      local saved=write({style=n.style,name="keep"})
+      installPresets(n.game,n.style)
+      api.attach(n.game)
+      return saved
+    end
+    local ok,v=pcall(function()return mod.save:get(key,nil)end)
+    if ok and v~=nil then return false end
+    if not mod.options or not mod.options.get then return false end
+    local good,style,name=pcall(function()return mod.options:get("new_player_style"),mod.options:get("new_player_name")end)
+    if not good then return false end
+    style=style=="female" and "female" or "male"
+    local suggestion="keep"
+    for _,c in ipairs(style=="female" and female or male) do if c[2]==name then suggestion=name end end
+    if style=="male" and suggestion=="keep" then return true end
+    return write({style=style,name=suggestion})
+  end
+  function api.rows()
+    local v=read()
+    return {
+      {key="style",label="PLAYER AVATAR",choices={{"MALE","male"},{"FEMALE","female"}},help="Select a female or male player profile. Experimental original female walking, bike and surf art. Falls back to compatible installed player sprites when available."},
+      {key="name",label="SUGGESTED NAME",choices=v.style=="female" and female or male,help="Choose a suggestion. Existing name is preserved until you explicitly apply it. Custom native names remain available."},
+      {key="apply",label="APPLY NAME",action=true,help="Press A, then confirm the selected name. This is the only action that changes the native player name."},
+      {key="art",label="PLAYER ART",help="FULL: walk/bike/surf available; PARTIAL: some poses unavailable; NEED PACK: no compatible female asset found. No original assets are overwritten."}
+    }
+  end
+  function api.get(k)
+    local v=read()
+    if k=="style" or k=="name" then return v[k] end
+    if k=="apply" then return v.name=="keep" and "KEEP" or "CONFIRM" end
+    if k=="art" then
+      if v.style=="male" then return "NATIVE" end
+      local set=game and femaleSet(game.data)
+      if not set or not set.walk then return "NEED PACK" end
+      return set.bike and set.surf and "FULL" or "PARTIAL"
+    end
+  end
+  function api.set(k,v)
+    local s=read();local valid=false
+    for _,r in ipairs(api.rows()) do if r.key==k then for _,c in ipairs(r.choices or {}) do if c[2]==v then valid=true end end end end
+    if not valid then return false end
+    if k=="style" then s.style=v;s.name="keep" elseif k=="name" then s.name=v else return false end
+    if not write(s) then return false end
+    if game and game.data then
+      api.attach(game)
+    end
+    return true
+  end
+  function api.apply()
+    local s=read()
+    if s.name=="keep" or #s.name>7 or not s.name:match("^[A-Z]+$") then return false end
+    if not game or not game.save or type(game.save.player)~="table" then return false end
+    game.save.player.name=s.name
+    return true
+  end
+  return api
+end
+
+-- Optional native New Game preparation. No direct reset or save-file writes.
+local function cpNGPlus(mod)
+  local api={}
+  local g,advanced,armed,applied=nil,false,nil,nil
+  local cfg={money="off",coins="off",settings=true,profile=true,party=false,box=false,bag=false,keys=false,pc=false,badges=false,dex=false,trainerid=false}
+  local deferredKey="cpNGPlusDeferredV2"
+  local function clone(v,depth)
+    depth=depth or 0;if depth>16 then return nil end
+    if type(v)=="table" then local copy={};for k,x in pairs(v) do if type(k)=="string" or type(k)=="number" then copy[k]=clone(x,depth+1) end end;return copy end
+    if type(v)=="boolean" or type(v)=="string" or type(v)=="number" then return v end
+  end
+  local function won()
+    local s=g and g.save
+    return s and ((s.flags and s.flags.EVENT_BEAT_CHAMPION_RIVAL==true) or (type(s.hallOfFame)=="table" and #s.hallOfFame>0))
+  end
+  local ready=false
+  function api.attach(game,unlocked)g=game;advanced=unlocked==true end
+  -- Apply imported team/resources after the native starter/rival sequence,
+  -- at an idle field screen outside Oak's lab. No story flags are cloned.
+  function api.deliver(game)
+    if not game or not game.save or not game.overworld or not game.stack or game.stack:top()~=game.overworld then return end
+    local s=game.save;local ow=game.overworld
+    if not (s.flags and s.flags.EVENT_GOT_STARTER and ow.map and ow.map.id~="OAKS_LAB") or (ow.runner and ow.runner.isRunning and ow.runner:isRunning()) or ow.transitioning or ow.engaging then return end
+    local ok,a=pcall(function()return mod.save:get(deferredKey,nil)end)
+    if not ok or type(a)~="table" or a.version~=s.version then return end
+    local inv=clone(s.inventory or {});local p=clone(s.party or {})
+    local storage={box=clone(s.box),boxes=clone(s.boxes),currentBox=s.currentBox}
+    local boxOK,Boxes=pcall(require,"src.pokemon.Boxes")
+    local function deposit(m)
+      if boxOK and Boxes.deposit then return Boxes.deposit(storage,m)~=nil end
+      storage.box=storage.box or {};if #storage.box>=20 then return false end;storage.box[#storage.box+1]=m;return true
+    end
+    local function validMon(m)return type(m)=="table" and type(m.species)=="string" and game.data and game.data.pokemon and game.data.pokemon[m.species]~=nil end
+    if type(a.party)=="table" then
+      local imported={};for _,m in ipairs(a.party) do if validMon(m) and #imported<6 then imported[#imported+1]=clone(m)end end
+      for _,m in ipairs(p) do if #imported<6 then imported[#imported+1]=m elseif not deposit(m) then return end end
+      p=imported
+    end
+    if type(a.box)=="table" then for _,m in ipairs(a.box) do if validMon(m) and not deposit(clone(m)) then return end end end
+    local order=clone(s.bagOrder or {});local stacks=clone(s.bagStacks or {})
+    local BagOK,Bag=pcall(require,"src.inventory.Bag")
+    -- Merge via native Bag.add; unplaceable imports move to item PC.
+    local pc=clone(s.pcItems or {})
+    if a.pc then for id,n in pairs(a.pc) do if game.data.items[id] then pc[id]=math.max(pc[id] or 0,tonumber(n) or 0) end end end
+    local scratch={inventory=inv,bagOrder=order,bagStacks=stacks}
+    if type(a.items)=="table" then for id,n in pairs(a.items) do
+      if game.data.items[id] then
+        local qty=math.max(0,math.floor(tonumber(n) or 0)-(inv[id] or 0))
+        if qty>0 then
+          if a.badgeIds and a.badgeIds[id] then inv[id]=math.max(inv[id] or 0,n)
+          elseif BagOK and Bag.add then
+            local before=inv[id] or 0;pcall(Bag.add,scratch,id,qty,game.data)
+            local remainder=qty-math.max(0,(scratch.inventory[id] or 0)-before)
+            if remainder>0 then pc[id]=(pc[id] or 0)+remainder end
+          else pc[id]=(pc[id] or 0)+qty end
+        end
+      end
+    end end
+    -- Retain the newly caught starter and newly seen/owned records.
+    local dex=clone(s.pokedex or {seen={},owned={}})
+    if a.dex then for _,k in ipairs({"seen","owned"}) do dex[k]=dex[k] or {};for id,v in pairs(a.dex[k] or {}) do if v then dex[k][id]=v end end end end
+    -- Consume the pending record before assigning, so it cannot duplicate on
+    -- another step. If persistence rejects the removal, do not grant anything.
+    local saved,result=pcall(function()return mod.save:set(deferredKey,false)end)
+    if not saved or result==false then return end
+    s.party,s.box,s.boxes,s.currentBox,s.inventory,s.bagOrder,s.bagStacks,s.pcItems,s.pokedex=p,storage.box,storage.boxes,storage.currentBox,scratch.inventory,scratch.bagOrder,scratch.bagStacks,pc,dex
+  end
+  function api.available()return ready and g and g.save and (advanced or won()) and not g.save.safari end
+  local labels={{"money","MONEY"},{"coins","COINS"},{"party","KEEP PARTY"},{"box","KEEP PC POKEMON"},{"bag","KEEP BAG ITEMS"},{"keys","KEEP KEY ITEMS"},{"pc","KEEP PC ITEMS"},{"badges","KEEP BADGES"},{"dex","KEEP POKEDEX"},{"trainerid","KEEP TRAINER ID"},{"settings","KEEP MAP SETTINGS"},{"profile","KEEP PLAYER PROFILE"}}
+  function api.rows()
+    local r={{key="mode",label="NG+ ACCESS",help="Standard: after the League. Developer: unlock advanced settings to prepare NG+ at any point."}}
+    for _,p in ipairs(labels) do
+      local c=(p[1]=="money" or p[1]=="coins") and {{"OFF","off"},{"KEEP","on"},{"MAX","max"}} or {{"OFF","off"},{"ON","on"}}
+      r[#r+1]={key=p[1],label=p[2],choices=c,help="Choose what to carry. Party and inventory arrive after the starter sequence. Story flags and Nuzlocke history stay reset."}
+    end
+    r[#r+1]={key="arm",label=armed and "CANCEL PREPARATION" or "PREPARE NEW GAME",action=true,help="Back up the current native save externally first. Confirm preparation, return to title, and choose native NEW GAME without closing the app. Does not start or write a save."}
+    return r
+  end
+  function api.get(k)
+    if k=="mode" then return won() and "STANDARD" or (advanced and "DEVELOPER" or "LOCKED") end
+    if k=="arm" then return armed and "ARMED" or api.notice or "READY" end
+    return type(cfg[k])=="string" and cfg[k] or cfg[k] and "on" or "off"
+  end
+  function api.set(k,v)
+    if not api.available() or armed or cfg[k]==nil or (v~="on" and v~="off" and not (v=="max" and (k=="money" or k=="coins"))) then return false end
+    if k=="money" or k=="coins" then cfg[k]=v else cfg[k]=v=="on" end;return true
+  end
+  function api.arm(backupConfirmed)
+    if armed then armed=nil;return true end
+    if not backupConfirmed or not api.available() then return false end
+    local s=g.save;local a={prefs={},deferred={version=s.version}}
+    if cfg.money~="off" then a.money=cfg.money=="max" and 999999 or math.max(0,math.min(999999,math.floor(tonumber(s.money) or 0))) end
+    if cfg.coins~="off" then a.coins=cfg.coins=="max" and 9999 or math.max(0,math.min(9999,math.floor(tonumber(s.coins) or 0))) end
+    if cfg.trainerid then a.trainerid=s.player and s.player.id end
+    local d=a.deferred
+    if cfg.party then d.party=clone(s.party or {}) end
+    if cfg.box then
+      d.box={};if type(s.boxes)=="table" then
+        for _,box in ipairs(s.boxes) do for _,m in ipairs(box) do d.box[#d.box+1]=clone(m) end end
+      else d.box=clone(s.box or {}) end
+    end
+    -- Avoid silently discarding a native starter in a completely full
+    -- old roster. Leave the preparation unarmed and show a reason.
+    if #(d.party or {})+#(d.box or {})>=246 then api.notice="FREE ONE POKEMON SLOT";return false end
+    api.notice=nil
+    if cfg.pc then d.pc=clone(s.pcItems or {}) end
+    if cfg.dex then d.dex=clone(s.pokedex or {}) end
+    if cfg.bag or cfg.keys or cfg.badges then
+      d.items={};d.badgeIds={}
+      for id,n in pairs(s.inventory or {}) do
+        local def=g.data and g.data.items and g.data.items[id] or {}
+        local badge=id:find("BADGE",1,true)~=nil or def.badge==true
+        if badge then d.badgeIds[id]=true end
+        local key=def.keyItem==true or def.tossable==false
+        if (badge and cfg.badges) or (not badge and ((key and cfg.keys) or (not key and cfg.bag))) then d.items[id]=n end
+      end
+    end
+    local function pref(k)
+      local ok,v=pcall(function()return mod.save:get(k,nil)end)
+      if ok then a.prefs[k]=clone(v) end
+    end
+    if cfg.settings then
+      for _,k in ipairs({"navigationSettings","mapMode","minimap","cpAreaBannerV1"}) do pref(k) end
+      a.modulePrefs={}
+      local allow={cpPocketOrderV1=true,cpBagProfilesV1=true,dexnavItemsSettingsV1=true,dexnavBattleSettingsV1=true}
+      for id,values in pairs(s.modData or {}) do
+        if id=="classic_plus_complete" or id=="classic_plus_items_edition" or id=="classic_plus_battle_edition" then
+          local dst={};for k,v in pairs(values) do local leaf=type(k)=="string" and k:match("([^.]+)$");if leaf and allow[leaf] then dst[k]=clone(v) end end
+          if next(dst) then a.modulePrefs[id]=dst end
+        end
+      end
+    end
+    if cfg.profile then pref("cpPlayerProfileV1") end
+    armed=a;return true
+  end
+  local function onNew(next,save)
+    local fresh=next(save)
+    if armed and type(fresh)=="table" then
+      local a=armed;armed=nil;applied=a
+      if a.trainerid and fresh.player then fresh.player.id=a.trainerid end
+      if a.modulePrefs then fresh.modData=fresh.modData or {};for id,values in pairs(a.modulePrefs) do fresh.modData[id]=fresh.modData[id] or {};for k,v in pairs(values) do fresh.modData[id][k]=clone(v)end end end
+      if a.money~=nil and type(fresh.money)=="number" then fresh.money=a.money end
+      if a.coins~=nil then fresh.coins=a.coins end
+    end
+    return fresh
+  end
+  local function created()
+    local p=applied;applied=nil
+    if p then
+      for k,v in pairs(p.prefs or {}) do pcall(function()mod.save:set(k,v)end) end
+      if p.deferred and (p.deferred.party or p.deferred.box or p.deferred.items or p.deferred.pc or p.deferred.dex) then
+        pcall(function()mod.save:set(deferredKey,p.deferred)end)
+      end
+    end
+  end
+  if mod.hooks and mod.hooks.wrap and mod.events and mod.events.on then
+    local yes=true
+    if type(mod.supports)=="function" then local ok,v=pcall(function()return mod:supports("hooks","save.new_game")end);if ok and v==false then yes=false end end
+    if yes then ready=pcall(function()mod.hooks:wrap("save.new_game",onNew);mod.events:on("save.created",created)end) end
+  end
+  return api
+end
+
 return function(mod)
- local pref,settings,setPref=navigation(mod)
+ local raw=mod;local selected
+ mod,selected=cpProfileAttach(raw,"exploration",{
+  circle_map=false,local_size=25,local_alpha=85,local_corner=3,local_x=5,local_y=5,
+  world_size=15,world_alpha=75,world_corner=2,radar_hud=false,start_radar_hud=true,
+  radar_size=30,radar_alpha=85,radar_corner=4,search_enabled=true,
+  fog_radius=3,fog_alpha=90,fog_complete=false,show_items=false,hidden_item_count=false,
+  show_trade_markers=false,show_gift_markers=false,local_trail_color=5,local_trail_length=30,
+  local_trail_alpha=55,local_trail_size=80,start_preview_mode=1
+ },{navigationSettings=true,mapMode=true,minimap=true,cpAreaBannerV1=true})
+ if selected=="original" then return end
+ cpViola=selected=="viola"
+ if cpViola then
+  menuTheme.band={.20,.14,.33};menuTheme.border={.15,.10,.22}
+  menuTheme.body={.96,.94,.99};menuTheme.ink={.22,.15,.33};menuTheme.selected={.84,.76,.94};menuTheme.secondary={.86,.82,.92}
+ end
+ local pref,settings,setPref,advanced=navigation(mod)
  swapRodRewards21(mod)
  Search21.install(mod,pref)
  local portrait=radar(mod,pref,settings,setPref)
@@ -6708,25 +8473,260 @@ return function(mod)
  R37.install(mod,pref)
  eventInspector(mod,pref,openRelearn)
  Field22.install(mod,pref)
+ -- Runtime checklist uses the installed edition's own map and save records.
+ local cpHelp={
+  dex="View the species register. A opens Pokedex.",
+  radar="Open encounter radar for this area. Shows species and encounter conditions.",
+  map="Open the World Map.",
+  pc="Access Pokemon or item storage.", box_pc="Manage Pokemon in storage.",item_pc="Deposit or withdraw items.",
+  mods="Open settings for installed Classic Plus modules.",exploration="Open map, HUD and navigation settings.",
+  items="Open item, pocket, travel and support settings.",battle="Open battle rules and rematch settings.",
+  checklist="Review collected and remaining items by map. + means collected; - means remaining.",
+  legend="Open the explanation of map symbols.",area_banner="Toggle the map entry name above the player view.",
+  bag_guide="LEFT/RIGHT: pockets. SELECT item, move UP/DOWN, SELECT or A to swap. B cancels swap. Hold SELECT + LEFT/RIGHT to reorder pockets. START/Y: details. START menu ITEM + SELECT: passives.",
+  unlock_guide="DEXNAV > MOD SETTINGS > EXPLORATION. On MAP SETTINGS press UP UP DOWN DOWN SELECT. Repeat to lock. SELECT opens help.",
+  custom_rewards="Use the custom map pickups, NPC gifts and initial PC contents. Restart required; already collected sources stay collected.",
+  custom_corner_coins="Hidden Game Corner coins: Ohgrimm 10000; Viola 650. Native cap; restart.",
+  custom_prices="Enable CP prices for ordinary items. Restart required. Permanent key/TM item rules stay on.",
+  custom_markets="Enable CP mart stock. Restart required. OFF keeps native mart lists.",
+  chansey_healer="Trainer win only; live Chansey in slot 4-6. Ohgrimm full HP/status/PP heal; Viola living party +25% HP/status. No stacking.",
+  party_repel="Live Gastly/Haunter/Gengar in slot 4-6 act like Repel/Super/Max passive items indefinitely. Only strongest effect; owned species odds.",
+  party_escape="Live Abra/Kadabra/Alakazam in slot 4-6 stop wild escape moves and Safari flight. Does not stop player's escape.",
+  party_sleep="Live Drowzee/Hypno in slot 4-6 start normal wild battles with enemy asleep (once). Does not overwrite existing status.",
+  party_treasure="Live Meowth: one chance after successful battles to obtain one common, repeatable item. Ohgrimm 25%, Viola 10%.",
+  party_aquatic="Live Golduck: rescues failed bites (25% / 15%), boosts Surf (max 2x), and may find one consumable after successful Surf/fishing battles (25% / 10%).",
+  party_rare="Live Ditto: rarest native encounter weights x2 (Viola x1.5). No new species; Rare Candy takes precedence.",
+
+  bag_encounters="First six slots of each pocket: stones, Rare Candy and Repels adjust encounter weights.",
+  auto_repel="After a Repel ends, offers reuse. Strongest available Repel is prioritized.",
+  catch_assist="Active Poke Doll: catch benefit depends on Items profile. START in Bag shows details.",
+  escape_prevention="An active Escape Rope prevents wild opponents from escaping.",
+  trainer_payout="Coin Case: Ohgrimm 10x, Viola 2x payout.",
+  ball_factor="Strongest active ball only. Ohgrimm 10/20/30/40/50%; Viola 5/10/15/20/25%.",
+  rod_bite="Strongest rod only. Ohgrimm 33/66/100%; Viola 15/30/50%. Bonus applies to failed bites.",
+  flute_wake="An active Poke Flute wakes your sleeping Pokemon.",
+  running_mode="AUTO runs without holding B. PRESS B requires holding B while walking.",
+  running_speed="Choose walking speed, including indoor areas: 1x, 1.5x, 2x.",
+  bike_speed="Choose bicycle speed independently: 1x, 1.5x, 2x.",
+  surf_speed="Choose Surf speed independently: 1x, 1.5x, 2x.",
+  dark_caves="Additional cave and mountain interiors require Flash. Restart after changing.",
+  wild_dvs="Active Bottle Caps improve wild DVs. Gold applies maximum DVs.",
+  exp_share="EXP.ALL grants shared full experience to eligible party members.",
+  exp_share_boost="EXP.ALL adds a 1.5x experience bonus. Lucky Egg does not stack with it.",
+  preset="Classic: full badge boosts. Balanced: half. No Badge Boost: Balanced rules with no stat bonus. Competitive: stricter rules. Custom: configure each rule.",
+  custom_badges="Choose badge bonuses under Custom rules.",
+  custom_items="Choose allowed battle items under Custom rules.",
+  custom_style="Choose SET or SHIFT battle style under Custom rules.",
+  custom_stats="Choose opponent stat training under Custom rules.",
+  custom_ai="Choose opponent AI behavior under Custom rules.",
+  custom_rematch="Enable repeat trainer battles under Custom rules.",
+  rematch_cooldown="Time after first battle or last rematch until a trainer is available again.",
+  custom_fair_pp="Choose finite or classic opponent move PP under Custom rules.",
+  catch_heal="Fully heal a caught Pokemon before Party or PC storage.",
+  catch_exp="Grant experience for a successful wild capture.",
+  caught_marker="Display whether the encountered species has already been caught.",
+  xp_bar="Display current experience progression below battle HP.",
+  diagnostics="Enable Classic Plus Battle diagnostic reporting."
+ }
+ local function cpItemChecklist(game)
+  local ok,List=pcall(require,"src.ui.ListMenu")
+  if not ok or not List or not List.new or not game.save then return end
+  local save,data=game.save,game.data
+  local flags=save.flags or {}
+  local buckets={}
+  local function add(map,kind,id,done,qty)
+   if not id then return end
+   if type(id)=="table" then id=id.id or id.item; if not id then return end end
+   local def=data.items and data.items[id]
+   if kind~="COINS" and not def then return end
+   buckets[map]=buckets[map] or {}
+   buckets[map][#buckets[map]+1]={kind=kind,id=id,label=(def and def.name or tostring(id))..(qty and qty>1 and (" x"..qty) or ""),done=done}
+  end
+  for map,def in pairs(data.maps or {}) do
+   for i,obj in ipairs(def.objects or {}) do
+    if obj.item and not obj.pokemon then
+     local key=map.."_obj_"..tostring(obj.index or i)
+     add(map,"GROUND",obj.item,save.itemsTaken and not not save.itemsTaken[key],obj.cpRewardQty)
+    end
+   end
+  end
+  for kind,field in pairs({HIDDEN="hiddenItems",COINS="hiddenCoins"}) do
+   for map,rows in pairs(data.field and data.field[field] or {}) do
+    for _,it in ipairs(rows) do
+     local key=map.."_"..tostring(it.x).."_"..tostring(it.y)
+     local id=kind=="COINS" and ("COINS "..tostring(it.cpRewardQty or it.coins or it.amount or it.count or "")) or it.item
+     add(map,kind,id,save.hiddenTaken and not not save.hiddenTaken[key],kind~="COINS" and it.cpRewardQty or nil)
+    end
+   end
+  end
+  local provider=game.cpEditionBridgeV1 and game.cpEditionBridgeV1.items
+  local custom=provider and provider.get("custom_rewards")=="on"
+  local viola=provider and provider.profile=="viola"
+  local inferred={TEXT_BLUESHOUSE_DAISY_SITTING="TOWN_MAP",TEXT_BILLSHOUSE_BILL_SS_TICKET="SS_TICKET",
+   TEXT_SILPHCO11F_SILPH_PRESIDENT="MASTER_BALL",TEXT_ROUTE24_COOLTRAINER_M1="NUGGET",TEXT_ROUTE1_YOUNGSTER1=custom and not viola and "BOTTLE_CAP" or "POTION"}
+  local seen={}
+  for k,r in pairs(questSpecs) do
+   local id=r[3] or inferred[k]
+   if id and not seen[r[1]..":"..id] then
+    seen[r[1]..":"..id]=true
+    local def=data.items and data.items[id]
+    local done=def and def.keyItem and nativeItemOwned(save,id) or false
+    for _,f in ipairs(r[2]) do if flags[f] then done=true end end
+    add(r[1],"GIFT",id,done,custom and (viola and ({TEXT_ROUTE1_YOUNGSTER1=2,TEXT_ROUTE24_COOLTRAINER_M1=1,TEXT_SILPHCO11F_SILPH_PRESIDENT=1})[k] or ({TEXT_ROUTE1_YOUNGSTER1=5,TEXT_ROUTE24_COOLTRAINER_M1=5,TEXT_SILPHCO11F_SILPH_PRESIDENT=6})[k]) or nil)
+   end
+  end
+  add("SAFARI_ZONE_SECRET_HOUSE","GIFT","SUPER_ROD",flags.EVENT_GOT_SUPER_ROD or nativeItemOwned(save,"SUPER_ROD"))
+  add("REDS_HOUSE_1F","GIFT","POKE_DOLL",nativeItemOwned(save,"POKE_DOLL") or (mod.world.getFlag and mod.world:getFlag("mod:cp_items_doll_gift")))
+  add("MT_MOON_POKECENTER","GIFT","ESCAPE_ROPE",nativeItemOwned(save,"ESCAPE_ROPE") or (mod.world.getFlag and mod.world:getFlag("mod:cp_items_rope_gift")))
+  local maps={};for id in pairs(buckets) do maps[#maps+1]=id end;table.sort(maps)
+  local function display(id)return tostring(id):gsub("_"," ") end
+  local function submenu(id)
+   local entries={}
+   table.sort(buckets[id],function(a,b)if a.kind~=b.kind then return a.kind<b.kind end;return a.label<b.label end)
+   for _,r in ipairs(buckets[id]) do
+    local prefix=r.done and "+" or "-"
+    local typ=r.kind=="GROUND" and "G" or r.kind=="HIDDEN" and "H" or r.kind=="COINS" and "C" or "R"
+    entries[#entries+1]={label=prefix..typ.." "..r.label}
+   end
+   entries[#entries+1]={label=cpLabel("BACK"),cancel=true}
+   game.stack:push(List.new(game,cpLabel("+ DONE / - LEFT"),entries,{onChoose=function(row,list)if row.cancel then list:close() end end}))
+  end
+  local rows={}
+  for _,id in ipairs(maps) do
+   local left=0;for _,r in ipairs(buckets[id]) do if not r.done then left=left+1 end end
+   rows[#rows+1]={label=display(id).." "..left.."/"..#buckets[id],value=id}
+  end
+  rows[#rows+1]={label=cpLabel("BACK"),cancel=true}
+  game.stack:push(List.new(game,cpLabel("ITEM CHECKLIST"),rows,{onChoose=function(row,list)if row.cancel then list:close() else submenu(row.value) end end}))
+ end
+
+ local areaBanner={map=nil,remaining=0,save=nil}
+ mod.hooks:wrap("input.step",function(next,game,dt)
+   local result=next(game,dt)
+   local ow=game and game.overworld;local map=ow and ow.map
+   if game and game.save and map and game.stack and game.stack:top()==ow then
+    if areaBanner.save~=game.save or areaBanner.map~=map.id then
+     areaBanner.save=game.save;areaBanner.map=map.id;areaBanner.remaining=2.4
+    else areaBanner.remaining=math.max(0,areaBanner.remaining-math.max(0,tonumber(dt) or 0)) end
+   end
+   return result
+ end)
+ mod.hooks:wrap("render.hud",function(next,game,vp)
+   next(game,vp)
+   local ow=game and game.overworld
+   if not ow or not game.stack or game.stack:top()~=ow or areaBanner.remaining<=0 then return end
+   local settings=mod.save:get("cpAreaBannerV1",true)
+   if settings==false then return end
+   local g=love and love.graphics;if not g then return end
+   local W,H=vp.width or vp.gameWidth,vp.height or vp.gameHeight
+   if not W or not H then return end
+   local d=ow.map and ow.map.def
+   local name=d and (d.displayName or d.name) or areaBanner.map
+   if type(name)~="string" then name=areaBanner.map end
+   name=tostring(name):gsub("_"," "):upper()
+   local br=game.cpEditionBridgeV1 and game.cpEditionBridgeV1.battle
+   local n=br and br.nuzlocke and br.nuzlocke.status(game)
+   if n and n.mode~="off" then name=name.." | N: "..n.areaStatus end
+   local f=g.getFont();local scale=math.min(H*.035/f:getHeight(),W*.72/math.max(1,f:getWidth(name)))
+   local width=f:getWidth(name)*scale+H*.035;local height=f:getHeight()*scale+H*.018
+   local x,y=(W-width)/2,H*.035
+   g.push("all");g.setColor(.08,.11,.14,math.min(.9,areaBanner.remaining*2));g.rectangle("fill",x,y,width,height,H*.008)
+   g.setColor(1,1,1,math.min(1,areaBanner.remaining*2));g.print(name,x+H*.0175,y+H*.009,0,scale,scale);g.pop()
+ end)
+ local avatar=cpPlayerProfile(mod)
+ local ngplus=cpNGPlus(mod)
+ if mod.exports then mod.exports.playerProfile=avatar;mod.exports.ngplus=ngplus end
+ mod.events:on("save.loaded",function()avatar.cancelNew();avatar.reset()end)
+ mod.hooks:wrap("ui.title_menu.items",avatar.newGameMenu)
+ mod.events:on("save.created",function()avatar.reset();avatar.seed()end)
+ mod.events:on("game.ready",function(ev)avatar.attach(ev and ev.game)end)
+ mod.hooks:wrap("input.step",function(next,game,dt)avatar.attach(game);ngplus.attach(game,advanced());ngplus.deliver(game);return next(game,dt)end)
  local panel
  local function providers(game)
    local bridge=game.cpEditionBridgeV1 or {}
-   return {items=bridge.items,battle=bridge.battle}
+   return {items=bridge.items,bag_profiles=bridge.items and bridge.items.bagProfiles,battle=bridge.battle,nuzlocke=bridge.battle and bridge.battle.nuzlocke,avatar=avatar,ngplus=ngplus.available() and ngplus or nil}
+ end
+ -- A discoverable, short, bilingual manual. It remains visible before
+ -- the secret settings unlock and each topic fits its own help panel.
+ local function guide(game)
+   local pt=game.cpEditionBridgeV1 and game.cpEditionBridgeV1.language=="pt"
+   if pt then
+     return {title="AJUDA E ATALHOS",intro="A: abra o guia de controles. As dicas ficam disponiveis mesmo com o menu avancado bloqueado.",topics={
+       {key="unlock_guide",label="CONFIG. AVANCADAS",text="Em DEXNAV > CONFIG. DO MOD: CIMA, CIMA, BAIXO, BAIXO, SELECT. Abra AVANCADO / SPOILERS. Repita para bloquear. Vale para todos os modulos."},
+       {key="bag_guide",label="ORGANIZAR ITENS",text="Na BAG, SELECT no item, mova o cursor com CIMA/BAIXO, SELECT novamente para trocar. A tambem confirma. B cancela."},
+       {key="pocket_guide",label="ORDEM DOS BOLSOS",text="Na BAG, CIMA no primeiro item seleciona o cabecalho. Segure SELECT + ESQUERDA/DIREITA para mover o bolso. BAIXO volta aos itens. Organize perfis em EDICAO ITENS > ORGANIZAR MOCHILA."},
+       {key="finder_guide",label="ITEMFINDER",text="Use o ITEMFINDER na Bag ou pelo atalho registrado: VISIVEL > OCULTO > DESLIGADO. A posicao na mochila nao ativa mais o recurso."},
+       {key="escape_guide",label="DIG / TELEPORT",text="Em EXPLORACAO > ATALHOS DE CAMPO, escolha CLASSIC, EXIGE TM ou LIVRE. Registre DIG ou TELEPORT por contexto. Nao gasta TM nem PP; exige destino de retorno valido."},
+       {key="map_pad",label="ATALHOS DO MAPA",text="L2 afasta e R2 aproxima o mapa local. SELECT + L: Classic; SELECT + R: Dragon. Com ZOOM L2/R2 ligado, o zoom tem prioridade; desligue para usar atalhos registrados. L1/R1 sem SELECT nao mudam a velocidade; ajuste pelo menu do jogo."},
+       {key="passive_guide",label="PASSIVOS E DETALHES",text="No menu START, cursor em ITEM e SELECT abre PASSIVOS. Na BAG, START ou Y mostra detalhes do item. A/SELECT fecha a ajuda."}
+     },missing="Requer a CP Items Edition instalada ou Complete Edition."}
+   end
+   return {title="CONTROLS / SHORTCUTS",intro="A: open the control guide. All tips are available even when advanced settings are locked.",topics={
+     {key="unlock_guide",label="UNLOCK ADVANCED",text="DEXNAV > MOD SETTINGS: press UP, UP, DOWN, DOWN, SELECT. Open ADVANCED / SPOILERS. Repeat to lock. Applies to all modules."},
+     {key="bag_guide",label="SORT BAG ITEMS",text="In BAG: SELECT an item, move cursor UP/DOWN, press SELECT again to swap. A also confirms. B cancels."},
+     {key="pocket_guide",label="REORDER POCKETS",text="In BAG, press UP from the first item to select its header. Hold SELECT + LEFT/RIGHT to reorder the pocket. DOWN returns to items. Profiles: ITEMS > BAG ORGANIZATION."},
+     {key="finder_guide",label="ITEMFINDER",text="Use ITEMFINDER in the Bag or via its registered shortcut: GROUND > HIDDEN > OFF. Bag position no longer activates it."},
+     {key="escape_guide",label="DIG / TELEPORT",text="In EXPLORATION > FIELD SHORTCUTS, choose CLASSIC, TM REQUIRED or FREE. Register either move by context. No TM or PP consumed; requires a valid return destination."},
+     {key="map_pad",label="MAP GAMEPAD",text="L2 zooms out, R2 zooms in. SELECT + L: Classic; SELECT + R: Dragon. With L2/R2 MAP ZOOM enabled, zoom takes priority; disable it for registered actions. Bare L1/R1 no longer changes speed; use the game menu."},
+     {key="passive_guide",label="PASSIVES / ITEM INFO",text="START menu: highlight ITEM + SELECT to view Passives. In BAG use START or Y for item details. A/SELECT closes help."}
+   },missing="Requires CP Items Edition or Complete Edition."}
+ end
+ local function guideHelp(game,row)
+   if not row then return nil end
+   local spec=guide(game)
+   if row.key=="controls" then return spec.intro end
+   for _,topic in ipairs(spec.topics) do
+     if topic.key==row.key then
+       if row.key~="unlock_guide" and row.key~="map_pad" and row.key~="escape_guide" and row.key~="finder_guide" and not providers(game).items then return spec.missing.." "..topic.text end
+       return topic.text
+     end
+   end
  end
  local function choices(game,state)
    if state.page=="root" then
-     return {{label="POKEDEX",key="dex"},{label="POKE RADAR",key="radar"},{label="TOWN MAP",key="map"},{label="MOD SETTINGS",key="mods"}}
+     local out={{label="POKEDEX",key="dex"},{label="POKE RADAR",key="radar"},{label="TOWN MAP",key="map"}}
+     if not (game.save and game.save.safari) then out[#out+1]={label="PC",key="pc"} end
+     out[#out+1]={label="MOD SETTINGS",key="mods"};return out
+   elseif state.page=="pc" then
+     if game.save and not game.save.safari then return {{label="POKEMON STORAGE",key="box_pc"},{label="ITEM STORAGE",key="item_pc"}} end
+     return {}
    elseif state.page=="mods" then
      local b=providers(game);local out={{label="EXPLORATION EDITION",key="exploration"}}
      if b.items then out[#out+1]={label="ITEMS EDITION",key="items"} end
      if b.battle then out[#out+1]={label="BATTLE EDITION",key="battle"} end
+     if b.nuzlocke then out[#out+1]={label="NUZLOCKE",key="nuzlocke"} end
+     out[#out+1]={label="PLAYER PROFILE",key="avatar"}
+     if b.ngplus and not advanced() then out[#out+1]={label="NEW GAME PLUS",key="ngplus"} end
+     out[#out+1]={label=guide(game).title,key="controls"}
+     out[#out+1]={label="MAP LEGEND",key="legend"}
+     out[#out+1]={label="ADVANCED / SPOILERS",key="advanced_hub",help=guide(game).topics[1].text}
      return out
+   elseif state.page=="advanced_hub" then
+     if not advanced() then return {} end
+     local b=providers(game);local out={{label="EXPLORATION EDITION",key="exploration_full"}}
+     if b.items then out[#out+1]={label="ITEMS EDITION",key="items_full"} end
+     if b.battle then out[#out+1]={label="BATTLE EDITION",key="battle_full"} end
+     if b.nuzlocke then out[#out+1]={label="NUZLOCKE",key="nuzlocke_full"} end
+     if b.ngplus then out[#out+1]={label="NEW GAME PLUS",key="ngplus"} end
+     out[#out+1]={label="ITEM CHECKLIST",key="checklist"}
+     out[#out+1]={label="AREA BANNER: "..(mod.save:get("cpAreaBannerV1",true)~=false and "ON" or "OFF"),key="area_banner"}
+     return out
+   elseif state.page=="controls" then
+     return guide(game).topics
    end
-   local b=providers(game)[state.page]
+   local base=state.page:gsub("_full$","");local full=base~=state.page
+   if full and not advanced() then return {} end
+   local b=providers(game)[base]
    if not b then return {} end
    local rows={}
+   local basic={
+     items={auto_repel=true,running_mode=true,running_speed=true,bike_speed=true,surf_speed=true,exp_share=true},
+     battle={preset=true,rematch_cooldown=true,catch_heal=true,catch_exp=true,caught_marker=true,xp_bar=true},
+     nuzlocke={mode=true,status=true,area=true,memorial=true,violations=true}
+   }
+   if base=="items" and b.bagProfiles then rows[#rows+1]={key="bag_profiles",label="BAG ORGANIZATION",submenu=true,help="Configure per-context Bag profiles, pocket order, sorting and passive slots."} end
    for _,r in ipairs(b.rows()) do
-     if not r.visible_if or b.get(r.visible_if.key)==r.visible_if.equals then rows[#rows+1]=r end
+     if (full or not basic[base] or basic[base][r.key]) and (not r.visible_if or b.get(r.visible_if.key)==r.visible_if.equals) then rows[#rows+1]=r end
    end
    return rows,b
  end
@@ -6736,9 +8736,9 @@ return function(mod)
    for i,c in ipairs(row.choices) do if c[2]==old then idx=i;break end end
    provider.set(row.key,row.choices[(idx-1+delta)%#row.choices+1][2])
  end
- dexOpen=function(game,original)
+ dexOpen=function(game,original,initial)
    if panel then return end
-   local state={isMenu=true,isOpaque=false,index=1,page="root",parents={}}
+   local state={isMenu=true,isOpaque=false,index=1,page=initial=="pc" and "pc" or "root",parents={}}
    local function enter(page) state.parents[#state.parents+1]={page=state.page,index=state.index};state.page=page;state.index=1 end
    function state:draw() end
    function state:exit() if panel==self then panel=nil end end
@@ -6746,16 +8746,57 @@ return function(mod)
      local i=game.input
      local entries,provider=choices(game,self)
      self.index=math.max(1,math.min(self.index,#entries))
+     if self.confirmBag then
+       if i:wasPressed("a") then provider.apply();self.confirmBag=nil elseif i:wasPressed("b") or i:wasPressed("select") then self.confirmBag=nil end;return
+     end
+     if self.confirmNG then
+       if i:wasPressed("a") then ngplus.arm(true);self.confirmNG=nil
+       elseif i:wasPressed("b") or i:wasPressed("select") then self.confirmNG=nil end;return
+     end
+     if self.confirmName then
+       if i:wasPressed("a") then avatar.apply();self.confirmName=nil
+       elseif i:wasPressed("b") or i:wasPressed("select") then self.confirmName=nil end;return
+     end
+     if self.help then
+       if i:wasPressed("b") or i:wasPressed("a") or i:wasPressed("select") then self.help=nil end;return
+     end
+     if self.page=="mods" then
+       local seq={"up","up","down","down","select"}
+       local pressed
+       for _,key in ipairs({"up","down","select","a","b","left","right"}) do if i:wasPressed(key) then pressed=key;break end end
+       if pressed then
+         local n=self.unlockProgress or 0
+         self.unlockProgress=pressed==seq[n+1] and n+1 or (pressed=="up" and 1 or 0)
+         if self.unlockProgress==5 then
+           local enabled=advanced(not advanced());self.unlockProgress=0;self.index=1
+           local pt=game.cpEditionBridgeV1 and game.cpEditionBridgeV1.language=="pt"
+           self.help={title="ADVANCED / SPOILERS",text=pt and (enabled and "DESBLOQUEADO. ABRA AVANCADO / SPOILERS." or "BLOQUEADO.") or (enabled and "UNLOCKED. OPEN ADVANCED / SPOILERS." or "LOCKED.")}
+           return
+         end
+       end
+     else self.unlockProgress=0 end
+     if i:wasPressed("select") and entries[self.index] then
+       local row=entries[self.index];self.help={title=row.label,text=guideHelp(game,row) or row.help or cpHelp[row.key] or ("Change "..row.label..". LEFT / RIGHT selects a value; B returns.")};return
+     end
      if i:wasPressed("b") then
        local parent=table.remove(self.parents)
        if parent then self.page,self.index=parent.page,parent.index else game.stack:pop() end
        return
      end
-     if self.page=="root" and i:wasPressed("select") then settings(game,"legendpage");return end
+
      if #entries==0 then return end
      if i:wasPressed("up") then self.index=(self.index-2)%#entries+1 end
      if i:wasPressed("down") then self.index=self.index%#entries+1 end
      if provider then
+       local row=entries[self.index]
+       if row and row.submenu then if i:wasPressed("a") then enter(row.key) end;return end
+       if row and row.action then
+         if i:wasPressed("a") then
+           if self.page=="bag_profiles" then self.confirmBag=true;return end
+           if self.page=="ngplus" then if ngplus.get("arm")=="ARMED" then ngplus.arm(false) else self.confirmNG=true end
+           elseif self.page=="avatar" and avatar.get("name")~="keep" then self.confirmName=true end
+         end;return
+       end
        if i:wasPressed("left") then stepChoice(provider,entries[self.index],-1)
        elseif i:wasPressed("right") or i:wasPressed("a") then stepChoice(provider,entries[self.index],1) end
        return
@@ -6765,7 +8806,16 @@ return function(mod)
        if key=="dex" then mod.ui.push(game,"PokedexMenu")
        elseif key=="radar" then radarOpen(game,true)
        elseif key=="map" then openTownMap(game,mod)
-       elseif key=="exploration" then settings(game,nil,true)
+       elseif key=="box_pc" then mod.ui.push(game,"BoxMenu")
+       elseif key=="item_pc" then mod.ui.push(game,"PlayerPC",{direct=true})
+       elseif key=="exploration" then settings(game,nil,true,false)
+       elseif key=="exploration_full" and advanced() then settings(game,nil,true,true)
+       elseif key=="advanced_hub" and not advanced() then self.help={title="ADVANCED / SPOILERS",text=guide(game).topics[1].text}
+       elseif key=="checklist" and advanced() then cpItemChecklist(game)
+       elseif self.page=="controls" then
+         local row=entries[self.index];self.help={title=row.label,text=guideHelp(game,row)}
+       elseif key=="legend" then settings(game,"legendpage")
+       elseif key=="area_banner" then mod.save:set("cpAreaBannerV1",mod.save:get("cpAreaBannerV1",true)==false)
        else enter(key) end
      end
    end
@@ -6777,30 +8827,55 @@ return function(mod)
    local g=love.graphics; g.push("all")
    local ok,err=pcall(function()
      local entries,provider=choices(game,panel)
-     local title=({root="DEXNAV",mods="MOD SETTINGS",items="ITEMS EDITION",battle="BATTLE EDITION"})[panel.page] or "MOD SETTINGS"
-     local footer=provider and "LEFT / RIGHT / A: CHANGE   B: BACK" or (panel.page=="root" and "A: OPEN   B: BACK   SELECT: HELP" or "A: OPEN   B: BACK")
+     local title=panel.page=="controls" and guide(game).title or ({root="DEXNAV",pc="PC",mods="MOD SETTINGS",advanced_hub="ADVANCED / SPOILERS",items="ITEMS EDITION",items_full="ITEMS EDITION",bag_profiles="BAG ORGANIZATION",battle="BATTLE EDITION",battle_full="BATTLE EDITION",nuzlocke="NUZLOCKE",nuzlocke_full="NUZLOCKE",avatar="PLAYER PROFILE",ngplus="NEW GAME PLUS"})[panel.page] or "MOD SETTINGS"
+     local footer=provider and "LEFT/RIGHT/A: CHANGE  SELECT: HELP  B: BACK" or "A: OPEN  B: BACK  SELECT: INFO"
      local x,y,mw,mh,s=menuViewport(vp,pref(game,"menu_layout"),provider and 8 or 5);g.translate(x,y);g.scale(s,s)
+     if panel.confirmBag then
+       menuChrome(g,mw,mh,"APPLY SORT?","A: CONFIRM   B: CANCEL",panelBorder(game,pref))
+       menuText(g,cpLabel("VIRTUAL BAG ORDER ONLY"),12,48,mw-24,16,menuTheme.ink)
+       menuText(g,cpLabel("ITEM QUANTITIES NEVER CHANGE"),12,72,mw-24,16,menuTheme.ink);return
+     end
+     if panel.confirmNG then
+       menuChrome(g,mw,mh,"BACKUP MADE?","A: I HAVE BACKUP   B: CANCEL",panelBorder(game,pref))
+       menuText(g,cpLabel("PREPARES NEXT NATIVE NEW GAME"),12,48,mw-24,16,menuTheme.ink)
+       menuText(g,cpLabel("CURRENT SAVE MAY BE OVERWRITTEN"),12,72,mw-24,16,menuTheme.ink)
+       menuText(g,cpLabel("BACK UP OUTSIDE THE APP FIRST"),12,96,mw-24,16,menuTheme.ink);return
+     end
+     if panel.confirmName then
+       menuChrome(g,mw,mh,"APPLY PLAYER NAME?","A: CONFIRM   B: CANCEL",panelBorder(game,pref))
+       menuText(g,avatar.get("name"),12,48,mw-24,22,menuTheme.ink);return
+     end
+     if panel.help then
+       menuChrome(g,mw,mh,panel.help.title,"A/B/SELECT: CLOSE",panelBorder(game,pref))
+       local words={};local line="";local yy=40
+       local helpText=panel.help.text or ""
+       if cpPortuguese and panel.page~="controls" and not guideHelp(game,{key=panel.page}) then helpText="CONFIGURACAO: "..cpLabel(panel.help.title)..". USE ESQ/DIR OU A PARA SELECIONAR. B VOLTA. AS OPCOES SAO SALVAS NO PERFIL ATUAL." end
+       for w in helpText:gmatch("%S+") do
+         if #line+#w>38 and #line>0 then words[#words+1]=line;line=w else line=line=="" and w or line.." "..w end
+       end
+       if #line>0 then words[#words+1]=line end
+       local step=math.min(22,(mh-70)/math.max(1,#words));for _,v in ipairs(words) do menuText(g,v,12,yy,mw-24,math.max(1,step-3),menuTheme.ink);yy=yy+step end
+       return
+     end
      menuChrome(g,mw,mh,title,footer,panelBorder(game,pref))
-     local first=provider and math.max(1,panel.index-6) or 1
+     local first=provider and math.max(1,panel.index-6) or math.max(1,panel.index-4)
      local last=math.min(#entries,first+(provider and 6 or 4))
      for j=first,last do
-       local row=entries[j];local y=38+(j-first)*(provider and 21 or 23)
+       local row=entries[j];local y=panel.page=="root" and 30+(j-first)*20 or 38+(j-first)*(provider and 21 or 23)
        if j==panel.index then menuColor(g,menuTheme.selected);g.rectangle("fill",8,y-2,mw-16,20) end
-       menuText(g,row.label,12,y,provider and mw*.57-16 or mw-24,18,menuTheme.ink)
+       menuText(g,cpLabel(row.label),12,y,provider and mw*.57-16 or mw-24,18,menuTheme.ink)
        if provider then
-         local v=provider.get(row.key);local label=tostring(v)
+         local v=provider.get(row.key);local label=row.submenu and ">" or row.action and "A" or tostring(v or "")
          for _,c in ipairs(row.choices or {}) do if c[2]==v then label=c[1];break end end
+         if not (row.key=="name" or row.key:match("^slot_%d$")) then label=cpLabel(label) end
          menuText(g,label,mw*.59,y,mw*.41-12,18,menuTheme.ink)
        end
      end
      if panel.page=="root" then
-       menuBand(g,5,144,mw-10,16,"MAP LEGEND")
-       local cells={"MAP %","C ITEMS","T TRAINERS","? HIDDEN","E EVENTS"}
-       for i,c in ipairs(cells) do
-         local left=8+(i-1)*(mw-16)/#cells;local right=8+i*(mw-16)/#cells
-         menuText(g,c,left,164,right-left-4,14,menuTheme.ink,.70)
-         if i>1 then g.setColor(.56,.65,.52,.85);g.rectangle("fill",left-4,166,1,10) end
-       end
+       menuBand(g,5,138,mw-10,15,"MAP LEGEND")
+       local legends={"MAP %","C ITEMS","T TRAINERS","? HIDDEN","E EVENTS"}
+       local width=(mw-16)/3
+       for i,c in ipairs(legends) do menuText(g,cpLabel(c),8+((i-1)%3)*width,156+math.floor((i-1)/3)*17,width-3,14,menuTheme.ink,.78) end
      elseif provider and #entries>7 then menuText(g,tostring(panel.index).."/"..#entries,12,185,mw-24,10,menuTheme.ink,.7) end
    end);g.pop();if not ok then mod.log:warn("DexNav: %s",tostring(err));game.stack:pop() end
  end)

@@ -1,0 +1,1 @@
+Run each file with texlua (e.g. texlua tests/fix9/test_escape.lua main.lua). Complete's integrated main and bundled Exploration source are both supported. Earlier tests in tests/fix8. Mocked engine; Android testing pending.

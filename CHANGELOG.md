@@ -1,17 +1,66 @@
-# Changelog — Exploration Edition
+# Fix 9 — main publication
 
-## R38 — 2026-12-31
+- See bilingual FIX9 notes and synthetic test report. Field controls and shared advanced menu integration. Android validation pending.
 
-Public distribution of the latest existing runtime; no gameplay change from the
-exact standalone version previously used in Complete Beta 1. Added bilingual
-documentation, installable ZIP, SHA-256, test results and personalized license.
+# Fix 8 Preview 2 — SELECT hotfix
 
-- **R38:** Recognize special rematches and their one-time reward states; retain post-League catalog unlocked by native Hall of Fame; integrate Battle Alpha 4.
-- **R37:** Safari passes with live step/ball counters and native entry/exit behavior.
-- **R36:** Transport-specific player trails (walk, bicycle, Surf).
-- **R35:** Version-specific trades; expanded Game Corner and post-League prizes; Celadon TM counters.
-- **R34:** MOVE7 TM/HM handling; registered SELECT shortcuts; rematch R markers; Old Rod Poliwag additions.
-- **R32–R33:** Live tall grass and bolder map badges; move DexNav enable switch to advanced settings.
-- **R28–R31:** TM inventory/PC, Itemfinder modes and native Bag cycle; outdoor bicycle shortcut and SELECT arbitration.
+- Restore the missing stats header coordinate; verify actual HUD rendering and SELECT navigation in both languages. All other behavior unchanged. Android validation pending.
 
-Android validation remains pending. Historical GitHub changelog: [archive](docs/HISTORICAL_CHANGELOG.md).
+# Fix 8 Preview 1 — experimental
+
+- Contextual Bag and passives (Items), DexNav PT-BR, field item/menu shortcuts, map controls, two-way MOVESET/MOVE7, new-game avatar selection and configurable NG+ (Exploration). Complete integrates both; Battle stays at Fix 7 Preview 1.
+- See FIX8_EN.md / FIX8_PT-BR.md. Android validation pending.
+
+# Fix 7 Preview 1 — experimental
+
+- Configurable Nuzlocke, player profile, original avatar sheets, and developer NG+ preparation according to installed modules. See HOTFIX7_EN.md / HOTFIX7_PT-BR.md for scope and limitations.
+- No Android validation; existing Fix 6 retains its published status.
+
+# Hotfix 6 — 1.1.0-alpha.10-preview-fix.2-r42-fix.6
+
+- Exploration: controle e atalhos em guia bilíngue, acessível antes do desbloqueio.
+- Battle: No Badge Boost (Balanced sem bônus de atributos de insígnias).
+- CP Items unchanged (Fix 5). 35/35 synthetic suites passed; Android pending.
+- [PT-BR](HOTFIX6_PT-BR.md) / [EN](HOTFIX6_EN.md)
+
+# Hotfix 5 — 1.1.0-alpha.10-preview-fix.2-r42-fix.5 (experimental)
+
+- Correções de interface, atalhos, Bag e novos passivos configuráveis nas edições correspondentes.
+- UI, contextual shortcuts, inventory fixes and configurable party support in the corresponding modules.
+- [PT-BR](HOTFIX5_PT-BR.md) / [EN](HOTFIX5_EN.md)
+- 35/35 synthetic suites passed; Android pending.
+
+# Changelog — Exploration
+
+## 1.1.0-alpha.10-preview-fix.2-r41 (experimental)
+
+- MOVE7 identifica o efeito de Flash da Battle Alpha 11 pelos dados carregados e mostra "TARGET ACCURACY -2" e "USER EVASION +1". Com Battle antiga/desativada, mantém a leitura do efeito nativo.
+
+Validação: fixtures sintéticas do efeito primário, limites de estágio e ficha MOVE7; teste real em Android ainda pendente. Sem novos golpes, tipos ou splits.
+
+## 1.1.0-alpha.10-preview-fix.2-r40 (experimental)
+
+- MOVE7 exibe ficha do golpe destacado: tipo elemental, categoria Physical/Special/Status, base power, precisão nominal, PP, efeito e chance nominal quando conhecida, incluindo high crit. Consulta a definição efetivamente carregada em vez de repetir a tabela original. As mecânicas sem base power mostram "--"; Swift mostra ALWAYS; efeitos personalizados não reconhecidos mostram o ID legível, sem inventar comportamento.
+- A ficha aparece no catálogo, na seleção dos golpes atuais e na confirmação. A lista tem quatro linhas roláveis para reservar espaço para os detalhes. Aprender, apagar/substituir, TMs/HMs da Bag/PC, consumo, PP e proteção contra perda de HM mantêm a lógica anterior.
+
+Os testes usam fixtures sintéticas da API; ainda falta validar a renderização e as saídas em jogo no Android. Não foi adicionada lógica para desviar de sessões especiais ou cutscenes, nem para alterar permissões da Liga/Safari.
+
+## 1.1.0-alpha.10-preview-fix.2-r39
+
+- Old Rod fisherman added near water on Route 22 using safe live map placement; Vermilion fisherman offers Good Rod.
+- Super Rod follows the native HM Surf gift on a second conversation at Safari Zone Secret House; former Fuchsia giver points there.
+- Route 12 fisherman gives one Gold Bottle Cap after both Old and Good Rods are obtained; Items Edition must supply the item.
+- Old Rod pool includes Poliwag in Route 22 and Celadon water (as well as existing Viridian, Route 6 and Route 25 locations); Radar and encounters use the same pool.
+- Oak aide moved from Route 2 Gate to Mt. Moon Pokémon Center. Native 10-species gate retained; original HM flag and previous acquisitions preserved. New NPC locations require real-device validation.
+- DexNav PC submenu opens native Pokémon storage (BoxMenu) and item storage (PlayerPC); hidden during an active Safari session.
+- Fog of War follows the engine's dark-map list and actual Flash status instead of assuming all maps with a similar name are dark.
+
+
+## 1.1.0-alpha.10-preview-fix.2-r38-hotfix.2
+- Six physical Bag slots for Itemfinder, Bicycle and standalone stone passives; all existing settings retained.
+- SELECT+A/B physical chord fix and optional X/Y/L2/R2 registration from R38 Hotfix 1.
+- Carried HM + badge + compatible teammate permits field actions without teaching the move; native Party submenu adds eligible field actions where space permits.
+- Outdoor cut trees persist per campaign. Grass and Gym plants remain vanilla. Trainer Card shows existing coin balance.
+- Gender display, secret Safari refuge and on-device validation remain pending.
+
+Prior releases remain unchanged.
