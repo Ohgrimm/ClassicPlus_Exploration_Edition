@@ -8585,9 +8585,9 @@ return function(mod)
   party_repel="Live Gastly/Haunter/Gengar in slot 4-6 act like Repel/Super/Max passive items indefinitely. Only strongest effect; owned species odds.",
   party_escape="Live Abra/Kadabra/Alakazam in slot 4-6 stop wild escape moves and Safari flight. Does not stop player's escape.",
   party_sleep="Live Drowzee/Hypno in slot 4-6 start normal wild battles with enemy asleep (once). Does not overwrite existing status.",
-  party_treasure="Live Meowth: one chance after successful battles to obtain one common, repeatable item. Ohgrimm 25%, Viola 10%.",
-  party_aquatic="Live Golduck: rescues failed bites (25% / 15%), boosts Surf (max 2x), and may find one consumable after successful Surf/fishing battles (25% / 10%).",
-  party_rare="Live Ditto: rarest native encounter weights x2 (Viola x1.5). No new species; Rare Candy takes precedence.",
+  party_treasure="Slots 4-6, live: Meowth/Persian outdoors; Diglett/Dugtrio in caves; Paras/Parasect in forests; Rattata/Raticate in other dungeons. +25% each (Viola +10%); one common item max after success.",
+  party_aquatic="Live Psyduck/Golduck in slots 4-6: per slot +25% / +15% failed-bite rescue and Surf speed (max 2x); +25% / +10% aquatic treasure chance, one item max.",
+  party_rare="Live Ditto in slots 4-6: rarest native encounter weight +100% per slot (Viola +50%). No new species; Rare Candy takes precedence.",
 
   bag_encounters="First six slots of each pocket: stones, Rare Candy and Repels adjust encounter weights.",
   auto_repel="After a Repel ends, offers reuse. Strongest available Repel is prioritized.",

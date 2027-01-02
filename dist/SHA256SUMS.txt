@@ -1,3 +1,4 @@
 720d2c9f041f629546c2bd786f64fcdf64c2c8cbbfb46637ef9cd7ae9bdd59d4  ClassicPlus_Exploration_Edition_v1.1.0-alpha.10-preview-fix.2-r42-fix.9.zip
 319b8c352715f2a7d95186e3d82f75058b27d889903c0b23d89a621826d915c5  ClassicPlus_Exploration_Edition_v1.1.0-alpha.10-preview-fix.2-r42-fix.10.zip
 05f53698abdeef30c7d2fb0876305ffe42f55eae12f35f567775765db2755c06  ClassicPlus_Exploration_Edition_v1.1.0-alpha.10-preview-fix.2-r42-fix.11.zip
+9906087b18736bfb0d3618feb9c9dee687c2070429c219239c2edbce0bda4608  ClassicPlus_Exploration_Edition_v1.1.0-alpha.10-preview-fix.2-r42-fix.11.1.zip

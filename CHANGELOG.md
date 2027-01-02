@@ -1,3 +1,8 @@
+# 1.1.0-alpha.10-preview-fix.2-r42-fix.11.1
+
+- Fix 11.1 aligns in-game passive help with Items 11.1; FIELD MOVES, FISHING, size 50 radar and contextual controller shortcuts are unchanged. Items Edition is required for actual habitat support passives.
+- 486 passing synthetic assertions. Android validation pending.
+
 # Fix 11 — field moves, fishing, controller and radar
 
 - FIELD MOVES replaces FIELD HMs, retaining saved registrations. Acquired (Bag/PC), learned or available HMs appear; unavailable moves are gray and cannot execute. DIG/TELEPORT retain their selected modes; FLY, CUT, SURF, STRENGTH and FLASH respect native requirements.
