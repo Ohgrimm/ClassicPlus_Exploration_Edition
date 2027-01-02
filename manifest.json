@@ -1,7 +1,7 @@
 {
   "id": "classic_plus_cp03",
-  "name": "Classic Plus - Exploration Edition (Fix 9)",
-  "version": "1.1.0-alpha.10-preview-fix.2-r42-fix.9",
+  "name": "Classic Plus - Exploration Edition (Fix 10)",
+  "version": "1.1.0-alpha.10-preview-fix.2-r42-fix.10",
   "api": 3,
   "entry": "main.lua",
   "games": [

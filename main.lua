@@ -566,7 +566,7 @@ PRESET: CLASSIC=PREDEFINIDO: CLASSIC
 PRESET: EXPLORER=PREDEFINIDO: EXPLORADOR
 PRESET: NAVIGATOR=PREDEFINIDO: NAVEGADOR
 L2 / R2 MAP ZOOM=ZOOM DO MAPA L2 / R2
-SELECT + L / R MAP STYLE=ESTILO DO MAPA SELECT + L / R
+L1 / R1 MAP STYLE=ESTILO DO MAPA L1 / R1
 BACK=VOLTAR
 B: RETURN TO SETTINGS=B: VOLTAR AS CONFIG.
 EXIT=SAIR
@@ -1594,14 +1594,34 @@ do
   -- SELECT+A/B reach the native Input source tracker rather than video
   -- hotkeys when the CP SELECT modifier owns the overworld. Physical
   -- extra controls are optional and claimed only with an assigned item.
+  -- SELECT + shoulder/trigger is a separate registered action. Wait until
+  -- both controls are released; a modifier press never changes the map.
+  function Field22.finishPadChord(mod,pref,game)
+    local done=game.cpRegisteredPadChord
+    if not done then return false end
+    done.selectReleased=true
+    if not done.released then return false end
+    game.cpRegisteredPadChord=nil
+    if not done.cancelled and done.game==game and done.save==game.save
+      and done.ow==game.overworld and game.overworld and game.stack:top()==game.overworld
+      and done.map==game.overworld.map and done.context==Field22.context(game)
+      and idle(game,game.overworld) and Field22.registered(mod,pref,game,done.key)==done.id then
+      local ok,err=pcall(invokeRegistered,mod,pref,game,done.key)
+      if not ok then mod.log:warn("CP SELECT pad shortcut: %s",tostring(err)) end
+    end
+    return true
+  end
   function Field22.rawController(mod,pref)
     local direct={x="x",y="y",triggerleft="l2",triggerright="r2"}
+    local modified={leftshoulder="select_l1",rightshoulder="select_r1",triggerleft="select_l2",triggerright="select_r2"}
     local pending={}
     local chord={};local shoulder={};local speedBlocked={}
     local function normalize(k)
       k=type(k)=="string" and k:lower() or k
       if k=="lefttrigger" or k=="l2" or k=="lt" then return "triggerleft" end
       if k=="righttrigger" or k=="r2" or k=="rt" then return "triggerright" end
+      if k=="l1" or k=="lb" then return "leftshoulder" end
+      if k=="r1" or k=="rb" then return "rightshoulder" end
       return k
     end
     local function inWorld(game)
@@ -1631,7 +1651,26 @@ do
       return action=="speedUp" or action=="speedDown"
     end
     local function claim(game,ev,button)
-      local key=direct[button];local ow=game.overworld
+      local ow=game.overworld
+      local keyMod=modified[button]
+      if keyMod and inWorld(game) and selected(game.input,ev.joystick) and not pending[button] then
+        local record={game=game,save=game.save,map=ow.map,ow=ow,joystick=ev.joystick,key=keyMod,
+          context=Field22.context(game),id=Field22.registered(mod,pref,game,keyMod),modified=true,
+          cancelled=not idle(game,ow)}
+        local previous=game.cpRegisteredPadChord
+        -- A second chord during the same SELECT hold is ambiguous. Neither
+        -- registration fires. A fresh SELECT hold can recover a missed release.
+        if previous and not previous.selectReleased then
+          previous.cancelled=true;record.cancelled=true
+        else
+          if previous then previous.cancelled=true end
+          game.cpRegisteredPadChord=record
+        end
+        pending[button]=record
+        game.cpMapShoulderClaimed=true
+        return true
+      end
+      local key=direct[button]
       local zoom=key and zoomEligible(game,button) and true or false
       if not key or pending[button] or not idle(game,ow) or selected(game.input,ev.joystick)
         or not (zoom or (inWorld(game) and assigned(game,key))) then return false end
@@ -1647,6 +1686,11 @@ do
       local done=pending[button]
       if not done or done.joystick~=ev.joystick then return false end
       pending[button]=nil
+      if done.modified then
+        done.released=true
+        if game.cpRegisteredPadChord==done then game.cpMapShoulderClaimed=true end
+        return true
+      end
       if done.zoom then return true end
       if done.game==game and done.save==game.save and inWorld(game) and done.ow==game.overworld
         and done.map==game.overworld.map and done.context==Field22.context(game) and not selected(game.input,ev.joystick)
@@ -1663,9 +1707,10 @@ do
       local button=normalize(ev.button or ev.axis)
       if ev.phase=="pressed" then
         -- A fresh press also recovers from a missed release after disconnect.
-        if pending[button] then pending[button]=nil end
-        if (button=="leftshoulder" or button=="rightshoulder") and inWorld(game) and idle(game,game.overworld) and selected(input,ev.joystick) and Field22.mapStyle and Field22.mapStyle(game,button=="rightshoulder") then
-          shoulder[button]=ev.joystick or true;game.cpMapShoulderClaimed=true;return
+        if pending[button] then pending[button].cancelled=true;pending[button]=nil end
+        if modified[button] and selected(input,ev.joystick) and claim(game,ev,button) then return end
+        if (button=="leftshoulder" or button=="rightshoulder") and inWorld(game) and idle(game,game.overworld) and not selected(input,ev.joystick) and Field22.mapStyle and Field22.mapStyle(game,button=="rightshoulder") then
+          shoulder[button]=ev.joystick or true;return
         end
         if (button=="a" or button=="b") and inWorld(game) and selected(input,ev.joystick) then
           -- Native Input:gamepadpressed deliberately ignores video hotkeys.
@@ -1702,11 +1747,13 @@ do
         local owns=pending[button] and pending[button].joystick==ev.joystick
         local blocked=speedBlocked[button]==(ev.joystick or true)
         local speed=nativeSpeed(game,button,ev)
-        local eligible=not pending[button] and idle(game,game.overworld) and not selected(input,ev.joystick)
-          and (zoomEligible(game,button) or (inWorld(game) and assigned(game,direct[button])))
+        local held=selected(input,ev.joystick)
+        local eligible=not pending[button] and ((held and inWorld(game))
+          or (not held and idle(game,game.overworld)
+            and (zoomEligible(game,button) or (inWorld(game) and assigned(game,direct[button])))))
         -- Keep the native trigger hysteresis; never call it a second time
         -- through vanilla after consuming an edge.
-        if owns or eligible or blocked or (speed and not selected(input,ev.joystick)) then
+        if owns or eligible or blocked or speed then
           local actual,phase=input:triggerAxis(button,ev.value)
           if actual then
             if phase=="pressed" then
@@ -1754,6 +1801,9 @@ do
       end
       local top=game.stack:top()
       local held=input:isDown("select")
+      local pad=game.cpRegisteredPadChord
+      if pad and (pad.game~=game or pad.save~=game.save or pad.ow~=ow or not ow
+        or pad.map~=ow.map or pad.context~=Field22.context(game) or top~=ow) then pad.cancelled=true end
       local soft=input.softResetHeld and input:softResetHeld()
       if not soft then
         soft=held and input:isDown("a") and input:isDown("b") and input:isDown("start")
@@ -1761,6 +1811,8 @@ do
       end
       if soft then
         session=nil
+        local pad=game.cpRegisteredPadChord
+        if pad then pad.cancelled=true;game.cpRegisteredPadChord=nil end
         -- The real engine reads RAW state for the reset; mask ordinary
         -- action predicates so the menu/field cannot steal the chord.
         if nativePhase then mask(next,game,dt) else next(game,dt) end
@@ -1780,7 +1832,11 @@ do
       if game.cpMapShoulderClaimed then
         if session then session.cancelled=true end
         if not held then game.cpMapShoulderClaimed=nil end
-        if not session then next(game,dt);return "suppress" end
+        if not session then
+          mask(next,game,dt)
+          if not held then Field22.finishPadChord(mod,pref,game) end
+          return "suppress"
+        end
       end
       if not session then next(game,dt);return "native" end
       if session.game~=game or session.save~=game.save or ow~=session.world or not ow
@@ -1795,6 +1851,9 @@ do
           anyKey=true
           if not session.blocked[k] then count=count+1;key=k end
         end
+      end
+      if game.cpRegisteredPadChord and (count>0 or anyKey or input:wasPressed("start")) then
+        game.cpRegisteredPadChord.cancelled=true
       end
       if held then
         if count>1 or (session.key and key and session.key~=key) then session.cancelled=true
@@ -1815,6 +1874,7 @@ do
       end
       local done=session;session=nil
       mask(next,game,dt)
+      if Field22.finishPadChord(mod,pref,game) then return "suppress" end
       if done.cancelled or game.stack:top()~=ow or game.save~=done.save or ow.map~=done.map
         or not idle(game,ow) or done.context~=Field22.context(game) then return "suppress" end
       if done.key then
@@ -2343,21 +2403,27 @@ local function navigation(mod)
   addToggle(extraPages.fieldshortcuts,"PERMANENT CUT TREES","permanent_cut",true)
   extraPages.fieldshortcuts[#extraPages.fieldshortcuts+1]={"REGISTERED SHORTCUTS","registereditems"}
   extraPages.registereditems={}
+  local function registeredLabel(key)
+    local modifier=key:match("^select_(l[12])$") or key:match("^select_(r[12])$")
+    if modifier then return "SELECT + "..modifier:upper() end
+    if key=="x" or key=="y" or key=="l2" or key=="r2" then return key:upper().." (PAD)" end
+    return "SELECT + "..key:upper()
+  end
   for _,context in ipairs({"cave","surf","forest","dungeon","wildbattle","trainerbattle"}) do
     local page="reg_"..context
     extraPages.registereditems[#extraPages.registereditems+1]={context=="wildbattle" and "WILD BATTLE" or context=="trainerbattle" and "TRAINER BATTLE" or context:upper(),page}
     extraPages[page]={}
     local fight=context=="wildbattle" or context=="trainerbattle"
-    for _,key in ipairs(fight and {"up","down","left","right"} or {"up","down","left","right","a","b","x","y","l2","r2"}) do
-      local label=fight and key:upper().." (START MENU)" or ((key=="x" or key=="y" or key=="l2" or key=="r2") and key:upper().." (PAD)" or "SELECT + "..key:upper())
+    for _,key in ipairs(fight and {"up","down","left","right"} or {"up","down","left","right","a","b","select_l1","select_r1","select_l2","select_r2","x","y","l2","r2"}) do
+      local label=fight and key:upper().." (START MENU)" or registeredLabel(key)
       extraPages[page][#extraPages[page]+1]={label,"registered_"..context.."_"..key}
     end
   end
   extraPages.registereditems[#extraPages.registereditems+1]={"OVERWORLD (DEFAULT)","reg_overworld"}
   extraPages.reg_overworld={}
-  for _,key in ipairs({"up","down","left","right","a","b"}) do
+  for _,key in ipairs({"up","down","left","right","a","b","select_l1","select_r1","select_l2","select_r2"}) do
     -- string values in private navigation save, not integer global options.
-    extraPages.reg_overworld[#extraPages.reg_overworld+1]={"SELECT + "..key:upper(),"registered_"..key}
+    extraPages.reg_overworld[#extraPages.reg_overworld+1]={registeredLabel(key),"registered_"..key}
   end
   for _,key in ipairs({"x","y","l2","r2"}) do
     extraPages.reg_overworld[#extraPages.reg_overworld+1]={key:upper().." (PAD)","registered_"..key}
@@ -2688,7 +2754,7 @@ local function navigation(mod)
   schema[#schema+1]={key="new_player_style",label="NEW GAME AVATAR",type="choice",default="male",choices={{"MALE","male"},{"FEMALE","female"}}}
   schema[#schema+1]={key="new_player_name",label="NEW GAME NAME SUGGESTION",type="choice",default="keep",choices={{"NATIVE","keep"},{"OHGRIMM","OHGRIMM"},{"RED","RED"},{"ASH","ASH"},{"VIOLA","VIOLA"},{"GREEN","GREEN"},{"LUNA","LUNA"},{"IRIS","IRIS"}}}
   addToggle({}, "L2 / R2 MAP ZOOM","trigger_zoom",true)
-  addToggle({}, "SELECT + L / R MAP STYLE","shoulder_style",true)
+  addToggle({}, "L1 / R1 MAP STYLE","shoulder_style",true)
   mod.options:define(schema)
   local profileKeys={}
   for _,entry in ipairs(schema) do
@@ -4815,7 +4881,7 @@ local function navigation(mod)
   table.insert(pages.main,3,{"FIELD SHORTCUTS","fieldshortcuts"})
   table.insert(pages.main,4,{"LANGUAGE","cp_language"})
   table.insert(pages.overworldpage,5,{"L2 / R2 MAP ZOOM","trigger_zoom"})
-  table.insert(pages.overworldpage,6,{"SELECT + L / R MAP STYLE","shoulder_style"})
+  table.insert(pages.overworldpage,6,{"L1 / R1 MAP STYLE","shoulder_style"})
   pages.globalborders={{"LINK ALL BORDERS","link_borders"},{"OPACITY","border_alpha",0,100,5},{"THICKNESS / SIZE","border_size",50,160,5}}
   local advancedUnlocked,advancedView=false,false
   local advancedParents={localadvanced="localmap",worldadvanced="worldmap",startlocaladvanced="startlocalpage",startworldadvanced="startworldpage",radaradvanced="radarpage",startradaradvanced="startradarconfig",startmenuadvanced="startmenupage"}
@@ -5038,7 +5104,8 @@ local function navigation(mod)
       hm_without_teaching="Use HMs in the Bag OR item PC with a compatible party member and the required badge, without teaching the move.",
       field_dig_mode="CLASSIC: learned move. TM REQUIRED: owned TM in Bag/PC + compatible member. FREE: compatible member. Learned moves always work; map restrictions remain.",
       field_teleport_mode="CLASSIC: learned move. TM REQUIRED: owned TM in Bag/PC + compatible member. FREE: compatible member. Learned moves always work; map restrictions remain.",
-      trigger_zoom="L2 zooms out, R2 zooms in. Manual range and fixed size. While enabled, zoom has priority over registered L2/R2 actions.",
+      trigger_zoom="L2 zooms out, R2 zooms in. Manual range and fixed size. SELECT + L2/R2 are independent registered shortcuts; bare trigger registrations remain available with zoom OFF.",
+      shoulder_style="L1 selects Classic, R1 selects Dragon. Hold SELECT for independent registered shortcuts instead.",
       permanent_cut="Outdoor trees you cut remain removed in this save. Grass and Gym plants still follow native behavior.",
       search_enabled="Controls R25 Party affinity. Compatible Items Edition owns the first six Bag slots independently. Without Items, the legacy stone effects remain. BASE > EFFECTIVE odds.",
       radar_auto_size="Automatically scale radar text within the available area. The panel always contracts to its displayed rows, even with AUTO SIZE off.",
@@ -5356,7 +5423,8 @@ local function navigation(mod)
     if settings.help then
       local text=settings.help.text; if cpPortuguese then
         if settings.help.title=="DIG MODE" or settings.help.title=="TELEPORT MODE" then text="CLASSIC: GOLPE APRENDIDO. EXIGE TM: TM NA BAG OU PC E POKEMON COMPATIVEL. LIVRE: POKEMON COMPATIVEL. GOLPES APRENDIDOS CONTINUAM VALIDOS. RESTRICOES DO MAPA PERMANECEM."
-        elseif settings.help.title=="L2 / R2 MAP ZOOM" then text="L2 AFASTA, R2 APROXIMA. ATIVA ZOOM MANUAL E TAMANHO FIXO. DESLIGUE PARA USAR ATALHOS REGISTRADOS NOS GATILHOS."
+        elseif settings.help.title=="L2 / R2 MAP ZOOM" then text="L2 AFASTA, R2 APROXIMA. SELECT + L2/R2 USA ATALHOS INDEPENDENTES. COM ZOOM DESLIGADO, ATALHOS L2/R2 SEM SELECT CONTINUAM DISPONIVEIS."
+        elseif settings.help.title=="L1 / R1 MAP STYLE" then text="L1 CLASSIC, R1 DRAGON. COM SELECT, USE OS ATALHOS REGISTRADOS INDEPENDENTES."
         elseif settings.page:match("^reg_") then text="ESQ/DIR OU A: ESCOLHA ITEM, MENU, DIG OU TELEPORT. HERDAR USA MAPA EXTERNO. NENHUM DESATIVA. BATALHA USA APENAS ITENS. SAIA AO CAMPO PARA USAR O ATALHO."
         elseif settings.help.title=="ADVANCED / SPOILERS" or settings.help.title=="ADVANCED SETTINGS" then text="NA TELA CONFIG. DO MOD, PRESSIONE CIMA CIMA BAIXO BAIXO SELECT. REPITA PARA BLOQUEAR."
         else text="CONFIGURACAO: "..cpLabel(settings.help.title)..". USE ESQ/DIR PARA AJUSTAR, A PARA ABRIR E B PARA VOLTAR." end
@@ -8657,7 +8725,7 @@ return function(mod)
        {key="pocket_guide",label="ORDEM DOS BOLSOS",text="Na BAG, CIMA no primeiro item seleciona o cabecalho. Segure SELECT + ESQUERDA/DIREITA para mover o bolso. BAIXO volta aos itens. Organize perfis em EDICAO ITENS > ORGANIZAR MOCHILA."},
        {key="finder_guide",label="ITEMFINDER",text="Use o ITEMFINDER na Bag ou pelo atalho registrado: VISIVEL > OCULTO > DESLIGADO. A posicao na mochila nao ativa mais o recurso."},
        {key="escape_guide",label="DIG / TELEPORT",text="Em EXPLORACAO > ATALHOS DE CAMPO, escolha CLASSIC, EXIGE TM ou LIVRE. Registre DIG ou TELEPORT por contexto. Nao gasta TM nem PP; exige destino de retorno valido."},
-       {key="map_pad",label="ATALHOS DO MAPA",text="L2 afasta e R2 aproxima o mapa local. SELECT + L: Classic; SELECT + R: Dragon. Com ZOOM L2/R2 ligado, o zoom tem prioridade; desligue para usar atalhos registrados. L1/R1 sem SELECT nao mudam a velocidade; ajuste pelo menu do jogo."},
+       {key="map_pad",label="ATALHOS DO MAPA",text="L1: Classic; R1: Dragon. L2 afasta e R2 aproxima. SELECT + L1/R1/L2/R2: atalhos registrados independentes. Sem SELECT, L2/R2 usam zoom se ligado. Velocidade somente pelo menu do jogo."},
        {key="passive_guide",label="PASSIVOS E DETALHES",text="No menu START, cursor em ITEM e SELECT abre PASSIVOS. Na BAG, START ou Y mostra detalhes do item. A/SELECT fecha a ajuda."}
      },missing="Requer a CP Items Edition instalada ou Complete Edition."}
    end
@@ -8667,7 +8735,7 @@ return function(mod)
      {key="pocket_guide",label="REORDER POCKETS",text="In BAG, press UP from the first item to select its header. Hold SELECT + LEFT/RIGHT to reorder the pocket. DOWN returns to items. Profiles: ITEMS > BAG ORGANIZATION."},
      {key="finder_guide",label="ITEMFINDER",text="Use ITEMFINDER in the Bag or via its registered shortcut: GROUND > HIDDEN > OFF. Bag position no longer activates it."},
      {key="escape_guide",label="DIG / TELEPORT",text="In EXPLORATION > FIELD SHORTCUTS, choose CLASSIC, TM REQUIRED or FREE. Register either move by context. No TM or PP consumed; requires a valid return destination."},
-     {key="map_pad",label="MAP GAMEPAD",text="L2 zooms out, R2 zooms in. SELECT + L: Classic; SELECT + R: Dragon. With L2/R2 MAP ZOOM enabled, zoom takes priority; disable it for registered actions. Bare L1/R1 no longer changes speed; use the game menu."},
+     {key="map_pad",label="MAP GAMEPAD",text="L1: Classic; R1: Dragon. L2 zooms out; R2 zooms in. SELECT + L1/R1/L2/R2: independent registered shortcuts. Bare L2/R2 zoom when enabled. Change speed only in the game menu."},
      {key="passive_guide",label="PASSIVES / ITEM INFO",text="START menu: highlight ITEM + SELECT to view Passives. In BAG use START or Y for item details. A/SELECT closes help."}
    },missing="Requires CP Items Edition or Complete Edition."}
  end

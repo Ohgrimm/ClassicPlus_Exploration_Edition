@@ -1,0 +1,30 @@
+{
+  "status": "public test pre-release; Android and physical Bluetooth validation pending",
+  "baseline": "Fix 9 published main, SHA-256 verified",
+  "checks_per_runtime": {
+    "shortcut_controller_map_and_zoom": 218,
+    "field_escape": 46,
+    "manual_itemfinder": 25,
+    "global_advanced_hub": 38,
+    "select_inspector": 87
+  },
+  "variants": [
+    "Exploration standalone runtime",
+    "Complete integrated runtime"
+  ],
+  "distinct_assertions": 414,
+  "total_assertion_executions": 828,
+  "syntax_checked": [
+    "Exploration main.lua",
+    "Complete main.lua",
+    "Complete bundled exploration module",
+    "Complete coordinator"
+  ],
+  "android_tested": false,
+  "physical_bluetooth_tested": false,
+  "historical_fixture_note": "Fix 9 and Fix 8 historical controller fixtures describe the superseded SELECT+L1/R1 map bindings; Fix10 shortcut fixture replaces that expectation. Not all historic suites were re-run.",
+  "unchanged_modules": {
+    "items": "0.2.0-alpha.7-fix.9",
+    "battle": "0.1.0-alpha.13-fix.7-preview.1"
+  }
+}

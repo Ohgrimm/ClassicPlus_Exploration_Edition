@@ -1,3 +1,8 @@
+# Fix 10 — controller shortcuts
+
+- Bare L1/R1 switch Classic/Dragon; SELECT + L1/R1/L2/R2 register independent contextual field shortcuts. Bare L2/R2 zoom; native speed controls remain blocked. Existing preferences and profiles preserved. 828 synthetic assertion executions; Android/Bluetooth validation pending.
+- [PT-BR](FIX10_PT-BR.md) / [EN](FIX10_EN.md) / [Test report](TEST_RESULTS_FIX10.json)
+
 # Fix 9 — main publication
 
 - See bilingual FIX9 notes and synthetic test report. Field controls and shared advanced menu integration. Android validation pending.
