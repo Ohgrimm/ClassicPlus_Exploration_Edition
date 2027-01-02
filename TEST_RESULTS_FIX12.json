@@ -1,0 +1,8 @@
+{
+  "version": "1.1.0-alpha.10-preview-fix.2-r42-fix.12-preview.1",
+  "status": "test preview, Android/controller not yet tested",
+  "lua_5_1_compile": "passed",
+  "shortcut_zoom_moveset_assertions": 458,
+  "field_fishing_radar_assertions": 49,
+  "total_synthetic_assertions": 507
+}

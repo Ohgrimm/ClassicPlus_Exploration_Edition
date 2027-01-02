@@ -1,16 +1,21 @@
 # Classic Plus — Exploration Edition
 
-**Latest main build: v1.1.0-alpha.10-preview-fix.2-r42-fix.11.1**
+**Latest preview build: v1.1.0-alpha.10-preview-fix.2-r42-fix.12-preview.1**
+
+**Previous tested build: v1.1.0-alpha.10-preview-fix.2-r42-fix.11.1**
 
 Navigation, customizable maps and discovery tools. Items and Pokémon can influence gameplay in configurable ways.
 
 ## Download
 
-- [Installable ZIP — v1.1.0-alpha.10-preview-fix.2-r42-fix.11.1](dist/ClassicPlus_Exploration_Edition_v1.1.0-alpha.10-preview-fix.2-r42-fix.11.1.zip)
+- [Fix 12 Preview 1 — installable ZIP](dist/ClassicPlus_Exploration_Edition_v1.1.0-alpha.10-preview-fix.2-r42-fix.12-preview.1.zip)
+- [Previous ZIP — v1.1.0-alpha.10-preview-fix.2-r42-fix.11.1](dist/ClassicPlus_Exploration_Edition_v1.1.0-alpha.10-preview-fix.2-r42-fix.11.1.zip)
 - [SHA-256 checksum](dist/SHA256SUMS.txt)
 - [All releases](https://github.com/Ohgrimm/ClassicPlus_Exploration_Edition/releases)
 
 **Beta/alpha development build.** The Fix 11.1 update passed targeted automated synthetic tests; Android validation of new functions remains pending. Back up your save. Do not load Complete alongside the standalone editions.
+
+**Fix 12 Preview 1:** configurable single-button map style toggle, tile-view zoom in/out, and independent X/Y, L1/R1 and L3/R3 shortcuts with or without SELECT. Automated tests passed; Android and physical-controller validation are pending. The previous release remains available.
 
 ## Profiles
 
@@ -18,6 +23,10 @@ Original, Ohgrimm (default), and Viola (alternative balance). Select in the mod 
 
 <details>
 <summary>Detailed changes and technical notes (spoilers)</summary>
+
+- [Fix 12 Preview 1 — English](FIX12_EN.md)
+- [Fix 12 Preview 1 — Português do Brasil](FIX12_PT-BR.md)
+- [Fix 12 test report](TEST_RESULTS_FIX12.json)
 
 - [Fix 11.1 / compatibility notes — English](FIX11_1_EN.md)
 - [Notas da Fix 11.1 / compatibilidade — Português do Brasil](FIX11_1_PT-BR.md)
